@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createClient, type Session } from '@supabase/supabase-js'
+import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
 const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL as string,
@@ -20,6 +21,24 @@ const sposta = (m: string, d: number) => {
 const nomeMese = (m: string) => {
   const [y, mo] = m.split('-').map(Number)
   return new Date(y, mo - 1, 1).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })
+}
+
+function useCarica<T>(fn: () => Promise<T>, init: T, dep: unknown[]) {
+  const [d, setD] = useState<T>(init)
+  const [st, setSt] = useState<'carico' | 'ok' | 'errore'>('carico')
+  const [n, setN] = useState(0)
+  useEffect(() => {
+    let vivo = true
+    setSt('carico')
+    fn().then((x) => { if (vivo) { setD(x); setSt('ok') } }).catch(() => { if (vivo) setSt('errore') })
+    return () => { vivo = false }
+  }, [...dep, n])
+  return { d, st, riprova: () => setN((x) => x + 1) }
+}
+function Stato({ st, riprova }: { st: string; riprova: () => void }) {
+  if (st === 'carico') return <p className="msg mut">Caricamento…</p>
+  if (st === 'errore') return <p className="msg err">Impossibile caricare i dati. <button className="sec" onClick={riprova}>Riprova</button></p>
+  return null
 }
 
 function Login() {
@@ -55,6 +74,9 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
   const [hint, setHint] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [forza, setForza] = useState(false)
+  const [ultimo, setUltimo] = useState<number | null>(null)
+  useEffect(() => setForza(false), [desc, imp, data])
   const manuale = useRef(false)
   const classe = tipo === 'entrata' ? 'entrata' : 'uscita'
   const gruppi = useMemo(() => {
@@ -80,18 +102,28 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
     return () => clearTimeout(t)
   }, [desc, classe])
 
+  const annulla = async () => {
+    await supabase.from('movimenti').delete().eq('id', ultimo)
+    setUltimo(null); setMsg('Inserimento annullato'); onSaved()
+  }
   const salva = async (e: React.FormEvent) => {
     e.preventDefault()
     setMsg('')
     const n = parseFloat(imp.replace(',', '.'))
     const s = subs.find((x) => x.id === Number(sub) && x.tipo === classe)
     if (!desc.trim() || !(n > 0) || !s) { setMsg('Compila descrizione, importo e sottocategoria'); return }
-    setBusy(true)
-    const { error } = await supabase.from('movimenti').insert({
-      data, descrizione: desc.trim(), sottocategoria_id: s.id, importo: Math.round(n * 100) / 100, tipo, straordinaria: straord,
-    })
+    setBusy(true); setUltimo(null)
+    const importo = Math.round(n * 100) / 100
+    if (!forza) {
+      const { count } = await supabase.from('movimenti').select('id', { count: 'exact', head: true }).eq('data', data).eq('importo', importo).eq('descrizione', desc.trim())
+      if ((count ?? 0) > 0) { setBusy(false); setForza(true); setMsg('Attenzione: esiste già un movimento identico in questa data. Tocca Salva di nuovo per confermare.'); return }
+    }
+    const { data: ins, error } = await supabase.from('movimenti').insert({
+      data, descrizione: desc.trim(), sottocategoria_id: s.id, importo, tipo, straordinaria: straord,
+    }).select('id').single()
     setBusy(false)
     if (error) { setMsg('Errore: ' + error.message); return }
+    setUltimo(ins.id)
     setMsg(`Salvato: ${desc.trim()} ${eur(n)} · ${s.cat} › ${s.nome}`)
     setDesc(''); setImp(''); setSub(''); setHint(''); setStraord(false); manuale.current = false
     onSaved()
@@ -120,36 +152,40 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
       </select>
       <label className="chk"><input type="checkbox" checked={straord} onChange={(e) => setStraord(e.target.checked)} />Straordinaria (esclusa da grafici e medie)</label>
       <button disabled={busy}>{busy ? 'Salvo…' : 'Salva'}</button>
-      {msg && <p className={'msg' + (msg.startsWith('Errore') || msg.startsWith('Compila') ? ' err' : '')}>{msg}</p>}
+      {msg && <p className={'msg' + (/^(Errore|Compila|Attenzione)/.test(msg) ? ' err' : '')}>{msg}{ultimo && <button type="button" className="sec" style={{ marginLeft: 10 }} onClick={annulla}>Annulla</button>}</p>}
     </form>
   )
 }
 
-function Mese({ versione }: { versione: number }) {
+function Mese({ versione, onBudget }: { versione: number; onBudget: () => void }) {
   const [mese, setMese] = useState(oggi().slice(0, 7))
   const [righe, setRighe] = useState<Riga[]>([])
   const [prec, setPrec] = useState<Riga[]>([])
   const [straord, setStraord] = useState(false)
-  useEffect(() => {
-    const carica = async (m: string) => {
-      const { data } = await supabase.from('v_movimenti')
-        .select('data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria')
-        .gte('data', `${m}-01`).lt('data', `${sposta(m, 1)}-01`).limit(2000)
-      return (data ?? []) as Riga[]
-    }
-    carica(mese).then(setRighe)
-    carica(sposta(mese, -1)).then(setPrec)
-  }, [mese, versione])
+  const carica = async (m: string) => {
+    const { data, error } = await supabase.from('v_movimenti')
+      .select('data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria')
+      .gte('data', `${m}-01`).lt('data', `${sposta(m, 1)}-01`).limit(2000)
+    if (error) throw error
+    return (data ?? []) as Riga[]
+  }
+  const caric = useCarica(async () => [await carica(mese), await carica(sposta(mese, -1))], [[], []] as Riga[][], [mese, versione])
+  useEffect(() => { setRighe(caric.d[0]); setPrec(caric.d[1]) }, [caric.d])
+  const bud = useCarica(async () => {
+    const { data } = await supabase.from('sottocategorie').select('nome,budget_mensile,categorie(nome)').not('budget_mensile', 'is', null)
+    return new Map(((data ?? []) as unknown as { nome: string; budget_mensile: number; categorie: { nome: string } }[]).map((x) => [`${x.categorie.nome}|${x.nome}`, Number(x.budget_mensile)]))
+  }, new Map<string, number>(), [versione])
 
   const calcola = (r: Riga[]) => {
     const ok = r.filter((x) => straord || !x.straordinaria)
     const uscite = ok.reduce((a, x) => a + (x.tipo === 'uscita' ? x.importo : x.tipo === 'rimborso' ? -x.importo : 0), 0)
     const entrate = ok.filter((x) => x.tipo === 'entrata').reduce((a, x) => a + x.importo, 0)
-    const cat = new Map<string, { tot: number; subs: Map<string, number> }>()
+    const cat = new Map<string, { tot: number; subs: Map<string, { tot: number; items: Riga[] }> }>()
     ok.filter((x) => x.tipo !== 'entrata').forEach((x) => {
       const v = x.tipo === 'rimborso' ? -x.importo : x.importo
       const c = cat.get(x.categoria) ?? { tot: 0, subs: new Map() }
-      c.tot += v; c.subs.set(x.sottocategoria, (c.subs.get(x.sottocategoria) ?? 0) + v); cat.set(x.categoria, c)
+      const s = c.subs.get(x.sottocategoria) ?? { tot: 0, items: [] }
+      c.tot += v; s.tot += v; s.items.push(x); c.subs.set(x.sottocategoria, s); cat.set(x.categoria, c)
     })
     return { uscite, entrate, cat: [...cat.entries()].sort((a, b) => b[1].tot - a[1].tot) }
   }
@@ -160,10 +196,10 @@ function Mese({ versione }: { versione: number }) {
 
   return (
     <>
-      <div className="row" style={{ marginBottom: 12 }}>
-        <button className="sec" onClick={() => setMese(sposta(mese, -1))}>‹</button>
-        <h1 style={{ textAlign: 'center', margin: 0, textTransform: 'capitalize' }}>{nomeMese(mese)}</h1>
-        <button className="sec" onClick={() => setMese(sposta(mese, 1))}>›</button>
+      <div className="sel-mese">
+        <button className="ico" onClick={() => setMese(sposta(mese, -1))} aria-label="Mese precedente">‹</button>
+        <b>{nomeMese(mese)}</b>
+        <button className="ico" onClick={() => setMese(sposta(mese, 1))} aria-label="Mese successivo">›</button>
       </div>
       <div className="kpi">
         <div><small>Uscite</small><b className="neg">{eur(T.uscite)}</b></div>
@@ -172,27 +208,39 @@ function Mese({ versione }: { versione: number }) {
       </div>
       {delta !== null && <p className="msg" style={{ color: 'var(--mut)' }}>Uscite {delta >= 0 ? '+' : ''}{delta.toFixed(0)}% rispetto al mese precedente ({eur(P.uscite)})</p>}
       <label className="chk"><input type="checkbox" checked={straord} onChange={(e) => setStraord(e.target.checked)} />Includi le operazioni straordinarie</label>
-      <h2>Spese per categoria</h2>
-      {T.cat.length === 0 && <p className="msg">Nessun movimento in questo mese.</p>}
-      {T.cat.map(([nome, c]) => (
-        <details key={nome}>
-          <summary><div className="line"><span>{nome}</span><b>{eur(c.tot)}</b></div><div className="bar" style={{ width: `${Math.max(2, (c.tot / max) * 100)}%` }} /></summary>
-          {[...c.subs.entries()].sort((a, b) => b[1] - a[1]).map(([s, v]) => <div className="sub" key={s}><span>{s}</span><span>{eur(v)}</span></div>)}
-        </details>
-      ))}
+      <Stato st={caric.st} riprova={caric.riprova} />
+      <section className="card">
+        <div className="line"><h2>Spese per categoria</h2><button className="sec" onClick={onBudget}>Budget</button></div>
+        {T.cat.length === 0 && <p className="msg">Nessun movimento in questo mese.</p>}
+        {T.cat.map(([nome, c]) => (
+          <details key={nome}>
+            <summary><div className="line"><span>{nome}</span><b>{eur(c.tot)}</b></div><div className="bar" style={{ width: `${Math.max(2, (c.tot / max) * 100)}%` }} /></summary>
+            {[...c.subs.entries()].sort((a, b) => b[1].tot - a[1].tot).map(([sn, x]) => (
+              <details className="sd" key={sn}>
+                <summary><div className="sub"><span>{sn}</span><span>{eur(x.tot)}{bud.d.get(`${nome}|${sn}`) ? ` / ${eur(bud.d.get(`${nome}|${sn}`)!)}` : ''}</span></div>
+                  {bud.d.get(`${nome}|${sn}`) && <div className="pb"><i style={{ width: `${Math.min(100, (x.tot / bud.d.get(`${nome}|${sn}`)!) * 100)}%`, background: x.tot > bud.d.get(`${nome}|${sn}`)! ? 'var(--neg)' : x.tot > 0.9 * bud.d.get(`${nome}|${sn}`)! ? '#ca8a04' : 'var(--pos)' }} /></div>}</summary>
+                {[...x.items].sort((a, b) => b.data.localeCompare(a.data)).map((r, i) => (
+                  <div className="it" key={i}><span>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')}</small></span>
+                    <span className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</span></div>
+                ))}
+              </details>
+            ))}
+          </details>
+        ))}
+      </section>
     </>
   )
 }
 
 type Tab = 'home' | 'nuovo' | 'mese' | 'movimenti'
-type Mov = { id: number; data: string; descrizione: string; importo: number; tipo: Tipo; sottocategorie: { nome: string; categorie: { nome: string } } }
+type Mov = { id: number; data: string; descrizione: string; importo: number; tipo: Tipo; straordinaria: boolean; sottocategoria_id: number; sottocategorie: { nome: string; categorie: { nome: string } } }
 type R = { id: number; data: string; descrizione: string; categoria: string; sottocategoria: string; importo: number; tipo: Tipo; straordinaria: boolean }
 type Conferma = { titolo: string; testo: string; ok: string; azione: () => void }
 
 function Dialogo({ c, chiudi }: { c: Conferma | null; chiudi: () => void }) {
   if (!c) return null
   return (
-    <div className="velo" onClick={chiudi}>
+    <div className="velo" onClick={(e) => { e.stopPropagation(); chiudi() }}>
       <div className="dialogo" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <h2>{c.titolo}</h2><p>{c.testo}</p>
         <div className="row"><button className="sec" onClick={chiudi}>Annulla</button><button className="pericolo" onClick={() => { c.azione(); chiudi() }}>{c.ok}</button></div>
@@ -201,84 +249,224 @@ function Dialogo({ c, chiudi }: { c: Conferma | null; chiudi: () => void }) {
   )
 }
 
-function Ultimi({ versione, onChange }: { versione: number; onChange: () => void }) {
-  const [movs, setMovs] = useState<Mov[]>([])
+const gruppiDi = (subs: Sub[], classe: string) => {
+  const m = new Map<string, Sub[]>()
+  subs.filter((x) => x.tipo === classe).forEach((x) => m.set(x.cat, [...(m.get(x.cat) ?? []), x]))
+  return [...m.entries()]
+}
+
+function Modifica({ m, subs, chiudi, fatto }: { m: Mov; subs: Sub[]; chiudi: () => void; fatto: () => void }) {
+  const [d, setD] = useState(m.descrizione)
+  const [imp, setImp] = useState(String(m.importo).replace('.', ','))
+  const [data, setData] = useState(m.data)
+  const [tipo, setTipo] = useState<Tipo>(m.tipo)
+  const [sub, setSub] = useState(String(m.sottocategoria_id))
+  const [st, setSt] = useState(m.straordinaria)
+  const [err, setErr] = useState('')
   const [conf, setConf] = useState<Conferma | null>(null)
-  useEffect(() => {
-    supabase.from('movimenti').select('id,data,descrizione,importo,tipo,sottocategorie(nome,categorie(nome))')
-      .order('data', { ascending: false }).order('id', { ascending: false }).limit(30)
-      .then(({ data }) => setMovs((data ?? []) as unknown as Mov[]))
-  }, [versione])
-  const chiedi = (m: Mov) => setConf({
-    titolo: 'Eliminare il movimento?', ok: 'Elimina',
-    testo: `${m.descrizione} · ${eur(m.importo)} del ${new Date(m.data).toLocaleDateString('it-IT')}`,
-    azione: async () => { await supabase.from('movimenti').delete().eq('id', m.id); onChange() },
-  })
+  const classe = tipo === 'entrata' ? 'entrata' : 'uscita'
+  const salva = async () => {
+    const n = parseFloat(imp.replace(',', '.')), s = subs.find((x) => x.id === Number(sub) && x.tipo === classe)
+    if (!d.trim() || !(n > 0) || !s) { setErr('Controlla descrizione, importo e sottocategoria'); return }
+    const { error } = await supabase.from('movimenti').update({ data, descrizione: d.trim(), sottocategoria_id: s.id, importo: Math.round(n * 100) / 100, tipo, straordinaria: st }).eq('id', m.id)
+    if (error) setErr(error.message); else fatto()
+  }
+  return (
+    <div className="velo" onClick={chiudi}>
+      <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <h2>Modifica movimento</h2>
+        <label>Descrizione</label><input value={d} onChange={(e) => setD(e.target.value)} />
+        <div className="row"><div><label>Importo (€)</label><input value={imp} inputMode="decimal" onChange={(e) => setImp(e.target.value)} /></div>
+          <div><label>Data</label><input type="date" value={data} onChange={(e) => setData(e.target.value)} /></div></div>
+        <label>Tipo</label>
+        <select value={tipo} onChange={(e) => { setTipo(e.target.value as Tipo); setSub('') }}><option value="uscita">Uscita</option><option value="entrata">Entrata</option><option value="rimborso">Rimborso</option></select>
+        <label>Categoria › sottocategoria</label>
+        <select value={sub} onChange={(e) => setSub(e.target.value)}><option value="">Scegli…</option>
+          {gruppiDi(subs, classe).map(([c, ss]) => <optgroup key={c} label={c}>{ss.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}</optgroup>)}</select>
+        <label className="chk"><input type="checkbox" checked={st} onChange={(e) => setSt(e.target.checked)} />Straordinaria</label>
+        {err && <p className="msg err">{err}</p>}
+        <div className="row" style={{ marginTop: 14 }}>
+          <button className="pericolo" style={{ margin: 0 }} onClick={() => setConf({ titolo: 'Eliminare il movimento?', testo: `${m.descrizione} · ${eur(m.importo)}`, ok: 'Elimina', azione: async () => { await supabase.from('movimenti').delete().eq('id', m.id); fatto() } })}>Elimina</button>
+          <button style={{ margin: 0 }} onClick={salva}>Salva</button>
+        </div>
+        <Dialogo c={conf} chiudi={() => setConf(null)} />
+      </div>
+    </div>
+  )
+}
+
+function Ultimi({ versione, onChange, subs }: { versione: number; onChange: () => void; subs: Sub[] }) {
+  const [q, setQ] = useState(''), [qd, setQd] = useState('')
+  const [da, setDa] = useState(''), [a, setA] = useState(''), [cat, setCat] = useState(''), [tp, setTp] = useState('')
+  const [mod, setMod] = useState<Mov | null>(null)
+  useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t) }, [q])
+  const { d: movs, st, riprova } = useCarica<Mov[]>(async () => {
+    let r = supabase.from('movimenti').select('id,data,descrizione,importo,tipo,straordinaria,sottocategoria_id,sottocategorie(nome,categorie(nome))')
+      .order('data', { ascending: false }).order('id', { ascending: false }).limit(100)
+    if (qd.trim()) r = r.ilike('descrizione', `%${qd.trim()}%`)
+    if (da) r = r.gte('data', da)
+    if (a) r = r.lte('data', a)
+    if (tp) r = r.eq('tipo', tp)
+    if (cat) r = r.in('sottocategoria_id', subs.filter((x) => x.cat === cat).map((x) => x.id))
+    const { data, error } = await r
+    if (error) throw error
+    return (data ?? []) as unknown as Mov[]
+  }, [], [versione, qd, da, a, cat, tp, subs.length])
   return (
     <section className="card">
-      <h1>Ultimi movimenti</h1>
+      <h1>Movimenti</h1>
+      <input type="search" placeholder="Cerca per descrizione…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="row filtri">
+        <input type="date" value={da} onChange={(e) => setDa(e.target.value)} aria-label="Dal" />
+        <input type="date" value={a} onChange={(e) => setA(e.target.value)} aria-label="Al" />
+      </div>
+      <div className="row filtri">
+        <select value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Categoria"><option value="">Tutte le categorie</option>{[...new Set(subs.map((x) => x.cat))].map((c) => <option key={c}>{c}</option>)}</select>
+        <select value={tp} onChange={(e) => setTp(e.target.value)} aria-label="Tipo"><option value="">Tutti i tipi</option><option value="uscita">Uscite</option><option value="entrata">Entrate</option><option value="rimborso">Rimborsi</option></select>
+      </div>
+      <Stato st={st} riprova={riprova} />
+      {st === 'ok' && movs.length === 0 && <p className="msg">Nessun movimento trovato.</p>}
       {movs.map((m) => (
-        <div className="mov" key={m.id}>
+        <div className="mov tap" key={m.id} onClick={() => setMod(m)}>
           <div>{m.descrizione}<small>{new Date(m.data).toLocaleDateString('it-IT')} · {m.sottocategorie.categorie.nome} › {m.sottocategorie.nome}</small></div>
-          <div className="dx"><b className={m.tipo === 'uscita' ? 'neg' : 'pos'}>{m.tipo === 'uscita' ? '−' : '+'}{eur(m.importo)}</b>
-            <button className="ico" onClick={() => chiedi(m)} aria-label="Elimina movimento">✕</button></div>
+          <b className={m.tipo === 'uscita' ? 'neg' : 'pos'}>{m.tipo === 'uscita' ? '−' : '+'}{eur(m.importo)}</b>
         </div>
       ))}
-      <Dialogo c={conf} chiudi={() => setConf(null)} />
+      {movs.length === 100 && <p className="msg mut">Mostrati i primi 100: usa i filtri per restringere.</p>}
+      {mod && <Modifica m={mod} subs={subs} chiudi={() => setMod(null)} fatto={() => { setMod(null); onChange() }} />}
     </section>
   )
 }
 
+function Budget({ subs, chiudi, fatto }: { subs: Sub[]; chiudi: () => void; fatto: () => void }) {
+  const { d, st, riprova } = useCarica(async () => {
+    const [b, m] = await Promise.all([supabase.from('sottocategorie').select('id,budget_mensile'), supabase.rpc('media_mensile_sottocategorie')])
+    if (b.error || m.error) throw new Error('errore')
+    return { b: new Map((b.data as { id: number; budget_mensile: number | null }[]).map((x) => [x.id, x.budget_mensile])), m: new Map((m.data as { sottocategoria_id: number; media: number }[]).map((x) => [x.sottocategoria_id, Number(x.media)])) }
+  }, { b: new Map<number, number | null>(), m: new Map<number, number>() }, [])
+  const [val, setVal] = useState<Record<number, string>>({})
+  const [busy, setBusy] = useState(false)
+  const salva = async () => {
+    setBusy(true)
+    await Promise.all(Object.entries(val).map(([id, v]) => supabase.from('sottocategorie').update({ budget_mensile: v.trim() === '' ? null : parseFloat(v.replace(',', '.')) }).eq('id', Number(id))))
+    setBusy(false); fatto()
+  }
+  return (
+    <div className="velo" onClick={chiudi}>
+      <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="line"><h2>Budget mensile</h2><button className="ico" onClick={chiudi} aria-label="Chiudi">✕</button></div>
+        <p className="mut">Lascia vuoto dove non vuoi un budget. In grigio la media mensile degli ultimi 12 mesi, come suggerimento.</p>
+        <Stato st={st} riprova={riprova} />
+        {st === 'ok' && gruppiDi(subs, 'uscita').map(([c, ss]) => (
+          <div key={c}><h2>{c}</h2>{ss.map((x) => (
+            <div className="bud" key={x.id}><span>{x.nome}</span>
+              <input inputMode="decimal" placeholder={d.m.get(x.id) ? String(d.m.get(x.id)) : '—'} defaultValue={d.b.get(x.id) ?? ''} onChange={(e) => setVal({ ...val, [x.id]: e.target.value })} aria-label={`Budget ${x.nome}`} /></div>))}</div>))}
+        <button disabled={busy || Object.keys(val).length === 0} onClick={salva}>{busy ? 'Salvo…' : 'Salva budget'}</button>
+      </div>
+    </div>
+  )
+}
+
+async function esportaCsv() {
+  const out: Record<string, unknown>[] = []
+  for (let p = 0; ; p++) {
+    const { data, error } = await supabase.from('v_movimenti').select('data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria').order('data').order('id').range(p * 1000, p * 1000 + 999)
+    if (error) throw error
+    out.push(...(data as Record<string, unknown>[]))
+    if (data.length < 1000) break
+  }
+  const q = (x: unknown) => `"${String(x).replace(/"/g, '""')}"`
+  const righe = ['data;descrizione;categoria;sottocategoria;importo;tipo;straordinaria', ...out.map((r) => [r.data, q(r.descrizione), q(r.categoria), q(r.sottocategoria), String(r.importo).replace('.', ','), r.tipo, r.straordinaria].join(';'))]
+  const u = URL.createObjectURL(new Blob(['\ufeff' + righe.join('\n')], { type: 'text/csv;charset=utf-8' }))
+  const l = document.createElement('a'); l.href = u; l.download = `movimenti-${oggi()}.csv`; l.click(); URL.revokeObjectURL(u)
+  return out.length
+}
+
 const netto = (r: { importo: number; tipo: Tipo }) => (r.tipo === 'uscita' ? r.importo : r.tipo === 'rimborso' ? -r.importo : 0)
+const somma = (x: R[]) => Math.round(x.reduce((a, r) => a + netto(r), 0) * 100) / 100
+const breve = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace('.', ',').replace(',0', '')}k` : String(Math.round(n)))
+const colorCat = (i: number) => `hsl(${(i * 137.5) % 360} 58% 50%)`
+const assi = { tick: { fontSize: 11, fill: 'var(--mut)' }, axisLine: false, tickLine: false } as const
 
 async function righeAnno(anno: string) {
   const out: R[] = []
   for (let p = 0; ; p++) {
-    const { data } = await supabase.from('v_movimenti').select('id,data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria')
+    const { data, error } = await supabase.from('v_movimenti').select('id,data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria')
       .gte('data', `${anno}-01-01`).lt('data', `${Number(anno) + 1}-01-01`).order('data').order('id').range(p * 1000, p * 1000 + 999)
+    if (error) throw error
     out.push(...((data ?? []) as R[]))
     if ((data?.length ?? 0) < 1000) break
   }
   return out
 }
+function useRighe(anno: string, v: number) { return useCarica<R[]>(() => righeAnno(anno), [], [anno, v]) }
 
-function Home({ versione, vai }: { versione: number; vai: (t: Tab) => void }) {
+function Foglio({ titolo, righe, chiudi }: { titolo: string; righe: R[]; chiudi: () => void }) {
+  return (
+    <div className="velo" onClick={chiudi}>
+      <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="line"><h2>{titolo}</h2><button className="ico" onClick={chiudi} aria-label="Chiudi">✕</button></div>
+        <p><b>Totale uscite nette: {eur(somma(righe))}</b></p>
+        {righe.length === 0 && <p>Nessun movimento.</p>}
+        {righe.map((r) => (
+          <div className="mov" key={r.id}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
+            <b className={r.tipo === 'uscita' ? 'neg' : 'pos'}>{r.tipo === 'uscita' ? '−' : '+'}{eur(r.importo)}</b></div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function Home({ versione }: { versione: number }) {
   const [m, setM] = useState(oggi().slice(0, 7))
   const [giorno, setGiorno] = useState(oggi())
-  const [ar, setAr] = useState<R[]>([])
-  const anno = m.slice(0, 4)
-  useEffect(() => { righeAnno(anno).then(setAr) }, [anno, versione])
-  const ok = useMemo(() => ar.filter((r) => !r.straordinaria), [ar])
-  const mr = useMemo(() => ar.filter((r) => r.data.startsWith(m)), [ar, m])
-  const okm = ok.filter((r) => r.data.startsWith(m))
-  const uscite = okm.reduce((a, r) => a + netto(r), 0)
+  const [anno, setAnno] = useState(oggi().slice(0, 4))
+  const [foglio, setFoglio] = useState<string | null>(null)
+  const cm = useRighe(m.slice(0, 4), versione)
+  const ca = useRighe(anno, versione)
+  const rm = cm.d, ra = ca.d
+  const mr = useMemo(() => rm.filter((r) => r.data.startsWith(m)), [rm, m])
+  const okm = mr.filter((r) => !r.straordinaria)
+  const uscite = somma(okm)
   const entrate = okm.filter((r) => r.tipo === 'entrata').reduce((a, r) => a + r.importo, 0)
   const [y, mo] = m.split('-').map(Number)
   const nG = new Date(y, mo, 0).getDate()
-  const perGiorno = Array.from({ length: nG }, (_, i) => okm.filter((r) => Number(r.data.slice(8)) === i + 1).reduce((a, r) => a + netto(r), 0))
+  const trascorsi = m === oggi().slice(0, 7) ? Number(oggi().slice(8)) : m > oggi().slice(0, 7) ? 0 : nG
+  const perGiorno = Array.from({ length: nG }, (_, i) => ({ g: i + 1, v: somma(okm.filter((r) => Number(r.data.slice(8)) === i + 1)) }))
+  const media = trascorsi > 0 ? uscite / trascorsi : 0
   const perMese = Array.from({ length: 12 }, (_, i) => {
-    const k = `${anno}-${String(i + 1).padStart(2, '0')}`; const x = ok.filter((r) => r.data.startsWith(k))
-    return { u: x.reduce((a, r) => a + netto(r), 0), e: x.filter((r) => r.tipo === 'entrata').reduce((a, r) => a + r.importo, 0) }
+    const k = `${anno}-${String(i + 1).padStart(2, '0')}`
+    const x = ra.filter((r) => !r.straordinaria && r.data.startsWith(k))
+    return { k, nome: new Date(2000, i, 1).toLocaleDateString('it-IT', { month: 'short' }), Uscite: somma(x), Entrate: x.filter((r) => r.tipo === 'entrata').reduce((a, r) => a + r.importo, 0) }
   })
-  const maxG = Math.max(1, ...perGiorno), maxA = Math.max(1, ...perMese.flatMap((x) => [x.u, x.e]))
+  const cats = useMemo(() => {
+    const c = new Map<string, number>()
+    okm.filter((r) => r.tipo !== 'entrata').forEach((r) => c.set(r.categoria, (c.get(r.categoria) ?? 0) + netto(r)))
+    return [...c.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([nome, v]) => ({ nome, v: Math.round(v * 100) / 100 }))
+  }, [okm])
+  const totCat = cats.reduce((a, c) => a + c.v, 0)
   const offset = (new Date(y, mo - 1, 1).getDay() + 6) % 7
   const conMov = new Set(mr.map((r) => r.data))
-  const delGiorno = mr.filter((r) => r.data === giorno)
   const sel = (d: number) => `${m}-${String(d).padStart(2, '0')}`
-  const tile = (t: Tab, titolo: string, sub: string) => <button className="tile" onClick={() => vai(t)}><b>{titolo}</b><small>{sub}</small></button>
+  const giornoLungo = (d: string) => new Date(d).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })
 
   return (
     <>
-      <div className="tiles">{tile('nuovo', '＋ Nuovo movimento', 'Registra una spesa')}{tile('mese', 'Riepilogo mese', 'Per categoria')}{tile('movimenti', 'Movimenti', 'Ultimi inseriti e modifiche')}</div>
+      <div className="sel-mese">
+        <button className="ico" onClick={() => setM(sposta(m, -12))} aria-label="Anno precedente">«</button>
+        <button className="ico" onClick={() => setM(sposta(m, -1))} aria-label="Mese precedente">‹</button>
+        <b>{nomeMese(m)}</b>
+        <button className="ico" onClick={() => setM(sposta(m, 1))} aria-label="Mese successivo">›</button>
+        <button className="ico" onClick={() => setM(sposta(m, 12))} aria-label="Anno successivo">»</button>
+      </div>
+      <Stato st={cm.st === 'errore' ? 'errore' : ca.st === 'errore' ? 'errore' : cm.st} riprova={() => { cm.riprova(); ca.riprova() }} />
+      <div className="kpi">
+        <div><small>Uscite</small><b className="neg">{eur(uscite)}</b></div>
+        <div><small>Entrate</small><b className="pos">{eur(entrate)}</b></div>
+        <div><small>Saldo</small><b className={entrate - uscite >= 0 ? 'pos' : 'neg'}>{eur(entrate - uscite)}</b></div>
+      </div>
       <div className="griglia">
         <section className="card">
-          <div className="cal-h">
-            <button className="ico" onClick={() => setM(sposta(m, -12))} aria-label="Anno precedente">«</button>
-            <button className="ico" onClick={() => setM(sposta(m, -1))} aria-label="Mese precedente">‹</button>
-            <b>{nomeMese(m)}</b>
-            <button className="ico" onClick={() => setM(sposta(m, 1))} aria-label="Mese successivo">›</button>
-            <button className="ico" onClick={() => setM(sposta(m, 12))} aria-label="Anno successivo">»</button>
-          </div>
           <div className="cal">
             {['L', 'M', 'M', 'G', 'V', 'S', 'D'].map((d, i) => <span key={i} className="dn">{d}</span>)}
             {Array.from({ length: offset }, (_, i) => <span key={'v' + i} />)}
@@ -288,29 +476,87 @@ function Home({ versione, vai }: { versione: number; vai: (t: Tab) => void }) {
               </button>
             ))}
           </div>
-          <h2>{new Date(giorno).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
-          {delGiorno.length === 0 && <p className="msg">Nessun movimento.</p>}
-          {delGiorno.map((r) => (
+          <h2>{giornoLungo(giorno)}</h2>
+          {mr.filter((r) => r.data === giorno).length === 0 && <p className="msg">Nessun movimento.</p>}
+          {mr.filter((r) => r.data === giorno).map((r) => (
             <div className="mov" key={r.id}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
               <b className={r.tipo === 'uscita' ? 'neg' : 'pos'}>{r.tipo === 'uscita' ? '−' : '+'}{eur(r.importo)}</b></div>
           ))}
         </section>
         <div>
-          <div className="kpi">
-            <div><small>Uscite</small><b className="neg">{eur(uscite)}</b></div>
-            <div><small>Entrate</small><b className="pos">{eur(entrate)}</b></div>
-            <div><small>Saldo</small><b className={entrate - uscite >= 0 ? 'pos' : 'neg'}>{eur(entrate - uscite)}</b></div>
-          </div>
           <section className="card"><h2>Uscite per giorno · {nomeMese(m)}</h2>
-            <div className="graf">{perGiorno.map((v, i) => <div className="col" key={i}><i style={{ height: `${(v / maxG) * 100}%` }} /><span>{(i + 1) % 5 === 0 || i === 0 ? i + 1 : ''}</span></div>)}</div></section>
-          <section className="card"><h2>Anno {anno} · uscite <span className="neg">■</span> ed entrate <span className="pos">■</span></h2>
-            <div className="graf">{perMese.map((x, i) => (
-              <div className="col" key={i}><div className="due"><i className="u" style={{ height: `${(x.u / maxA) * 100}%` }} /><i className="e" style={{ height: `${(x.e / maxA) * 100}%` }} /></div>
-                <span>{new Date(2000, i, 1).toLocaleDateString('it-IT', { month: 'narrow' })}</span></div>))}</div>
-            <p className="msg" style={{ color: 'var(--mut)' }}>Escluse le operazioni straordinarie.</p></section>
+            <div className="chart"><ResponsiveContainer width="100%" height="100%">
+              <BarChart data={perGiorno} margin={{ top: 8, right: 4, left: -8, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--br)" />
+                <XAxis dataKey="g" interval={0} tickFormatter={(g) => (g === 1 || g % 5 === 0 ? String(g) : '')} {...assi} />
+                <YAxis tickFormatter={(v) => `${breve(v)} €`} width={48} {...assi} />
+                {media > 0 && <ReferenceLine y={media} stroke="var(--neg)" strokeDasharray="5 4" label={{ value: `media ${eur(media)}`, position: 'insideTopRight', fontSize: 10, fill: 'var(--neg)' }} />}
+                <Bar dataKey="v" radius={[3, 3, 0, 0]} cursor="pointer" onClick={(_, i) => { setGiorno(sel(i + 1)); setFoglio(sel(i + 1)) }}>
+                  {perGiorno.map((d) => <Cell key={d.g} fill="var(--pri)" />)}
+                </Bar>
+              </BarChart></ResponsiveContainer></div>
+            <p className="msg mut">Tocca una barra per vedere i movimenti del giorno. Escluse le operazioni straordinarie.</p></section>
+          <section className="card"><h2>Spese per categoria · {nomeMese(m)}</h2>
+            {cats.length === 0 ? <p className="msg">Nessuna spesa in questo mese.</p> : (
+              <div className="torta">
+                <div className="ciambella"><ResponsiveContainer width="100%" height="100%"><PieChart>
+                  <Pie data={cats} dataKey="v" nameKey="nome" innerRadius="58%" outerRadius="95%" paddingAngle={1} stroke="none">
+                    {cats.map((c, i) => <Cell key={c.nome} fill={colorCat(i)} />)}</Pie>
+                  <Tooltip formatter={(v) => eur(Number(v))} /></PieChart></ResponsiveContainer></div>
+                <ul className="legenda">{cats.map((c, i) => (
+                  <li key={c.nome}><i style={{ background: colorCat(i) }} /><span>{c.nome}</span><b>{((c.v / totCat) * 100).toFixed(1).replace('.', ',')}%</b><span className="mut">{eur(c.v)}</span></li>))}</ul>
+              </div>)}
+          </section>
+          <section className="card">
+            <div className="sel-mese"><button className="ico" onClick={() => setAnno(String(Number(anno) - 1))} aria-label="Anno precedente">‹</button><b>Anno {anno}</b>
+              <button className="ico" onClick={() => setAnno(String(Number(anno) + 1))} aria-label="Anno successivo">›</button></div>
+            <div className="chart"><ResponsiveContainer width="100%" height="100%">
+              <BarChart data={perMese} margin={{ top: 8, right: 4, left: -8, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--br)" />
+                <XAxis dataKey="nome" {...assi} /><YAxis tickFormatter={(v) => `${breve(v)} €`} width={48} {...assi} />
+                <Tooltip formatter={(v) => eur(Number(v))} />
+                <Bar dataKey="Uscite" fill="var(--neg)" radius={[3, 3, 0, 0]} cursor="pointer" onClick={(_, i) => setM(perMese[i].k)} />
+                <Bar dataKey="Entrate" fill="var(--pos)" radius={[3, 3, 0, 0]} cursor="pointer" onClick={(_, i) => setM(perMese[i].k)} />
+              </BarChart></ResponsiveContainer></div>
+            <p className="msg mut">Tocca un mese per aprirlo qui sopra. Escluse le operazioni straordinarie.</p></section>
         </div>
       </div>
+      {foglio && <Foglio titolo={giornoLungo(foglio)} righe={mr.filter((r) => r.data === foglio)} chiudi={() => setFoglio(null)} />}
     </>
+  )
+}
+
+type Tema = { colore: string; modo: 'auto' | 'chiaro' | 'scuro' }
+const COLORI = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#ca8a04', '#16a34a']
+const luce = (h: string) => {
+  const n = parseInt(h.slice(1), 16), f = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+  return 0.2126 * f(n >> 16) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255)
+}
+function leggiTema(): Tema {
+  try { return { colore: '#0f766e', modo: 'auto', ...JSON.parse(localStorage.getItem('tema') ?? '{}') } } catch { return { colore: '#0f766e', modo: 'auto' } }
+}
+
+function Menu({ tema, setTema, chiudi, esci, budget }: { tema: Tema; setTema: (t: Tema) => void; chiudi: () => void; esci: () => void; budget: () => void }) {
+  const [exp, setExp] = useState('')
+  return (
+    <div className="velo trasp" onClick={chiudi}>
+      <div className="menu" role="dialog" aria-label="Menu" onClick={(e) => e.stopPropagation()}>
+        <h2>Colore dell'app</h2>
+        <div className="sws">
+          {COLORI.map((c) => <button key={c} className={'sw' + (tema.colore === c ? ' on' : '')} style={{ background: c }} aria-label={`Colore ${c}`} onClick={() => setTema({ ...tema, colore: c })} />)}
+          <input type="color" value={tema.colore} onChange={(e) => setTema({ ...tema, colore: e.target.value })} aria-label="Colore personalizzato" />
+        </div>
+        <h2>Aspetto</h2>
+        <div className="seg">
+          {(['auto', 'chiaro', 'scuro'] as const).map((x) => <button key={x} className={tema.modo === x ? 'on' : ''} onClick={() => setTema({ ...tema, modo: x })}>{x === 'auto' ? 'Automatico' : x === 'chiaro' ? 'Chiaro' : 'Scuro'}</button>)}
+        </div>
+        <h2>Dati</h2>
+        <button className="sec esci" style={{ marginTop: 0 }} onClick={budget}>Budget mensile…</button>
+        <button className="sec esci" onClick={async () => { setExp('Preparo il file…'); try { setExp(`Scaricati ${await esportaCsv()} movimenti`) } catch { setExp('Esportazione non riuscita') } }}>Esporta movimenti (CSV)</button>
+        {exp && <p className="msg mut">{exp}</p>}
+        <button className="sec esci" onClick={esci}>Esci dall'account…</button>
+      </div>
+    </div>
   )
 }
 
@@ -325,8 +571,20 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(leggi())
   const [subs, setSubs] = useState<Sub[]>([])
   const [v, setV] = useState(0)
+  const [tema, setTema] = useState<Tema>(leggiTema)
+  const [menu, setMenu] = useState(false)
+  const [conf, setConf] = useState<Conferma | null>(null)
+  const [budget, setBudget] = useState(false)
   const vai = (t: Tab) => { location.hash = '/' + t }
   const icona = (d: string): ReactNode => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
+
+  useEffect(() => {
+    const r = document.documentElement
+    r.style.setProperty('--pri', tema.colore)
+    r.style.setProperty('--on', luce(tema.colore) > 0.35 ? '#10201d' : '#ffffff')
+    if (tema.modo === 'auto') r.removeAttribute('data-tema'); else r.setAttribute('data-tema', tema.modo)
+    localStorage.setItem('tema', JSON.stringify(tema))
+  }, [tema])
 
   useEffect(() => {
     const h = () => setTab(leggi())
@@ -349,21 +607,25 @@ export default function App() {
   if (session === undefined) return <main />
   if (!session) return <main><Login /></main>
   const agg = () => setV((x) => x + 1)
+  const chiediEsci = () => { setMenu(false); setConf({ titolo: 'Uscire dall\'account?', testo: 'Dovrai rifare l\'accesso con email e password.', ok: 'Esci', azione: () => { supabase.auth.signOut() } }) }
   return (
     <div className="app">
       <header className="top">
         <b className="logo">€ Budget familiare</b>
         <nav className="nav" aria-label="Navigazione principale">
-          {TABS.map(([t, nome, d]) => <button key={t} className={tab === t ? 'on' : ''} onClick={() => vai(t)} aria-current={tab === t ? 'page' : undefined}>{icona(d)}<span>{nome}</span></button>)}
+          {TABS.map(([t, nome, d]) => <button key={t} className={(tab === t ? 'on' : '') + (t === 'nuovo' ? ' cta' : '')} onClick={() => vai(t)} aria-current={tab === t ? 'page' : undefined}>{icona(d)}<span>{nome}</span></button>)}
         </nav>
-        <button className="sec esci" onClick={() => supabase.auth.signOut()}>Esci</button>
+        <button className="ico burger" onClick={() => setMenu(true)} aria-label="Apri il menu">{icona('M4 6h16M4 12h16M4 18h16')}</button>
       </header>
       <main>
-        {tab === 'home' && <Home versione={v} vai={vai} />}
+        {tab === 'home' && <Home versione={v} />}
         {tab === 'nuovo' && <Aggiungi subs={subs} onSaved={agg} />}
-        {tab === 'mese' && <Mese versione={v} />}
-        {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} />}
+        {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} />}
+        {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
+      {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} />}
+      {budget && <Budget subs={subs} chiudi={() => setBudget(false)} fatto={() => { setBudget(false); agg() }} />}
+      <Dialogo c={conf} chiudi={() => setConf(null)} />
     </div>
   )
 }
