@@ -43,3 +43,6 @@ details>summary{padding:12px 2px}details>summary .line b{font-size:1.05rem}detai
 .it{background:var(--card);border:1px solid var(--br);border-left:3px solid var(--pri);border-radius:8px;margin:4px 0 6px;padding:7px 10px;font-size:.84rem}
 .pb{height:5px;border-radius:3px;background:var(--br);margin-top:6px;overflow:hidden}.pb i{display:block;height:100%}
 .filtri{margin-top:8px}.mov.tap{cursor:pointer}.mov.tap:active{background:var(--bg)}.bud{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:3px 0}.bud span{flex:1}.bud input{width:110px;text-align:right}
+
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.chip{width:auto;margin:0;min-height:36px;padding:4px 12px;border-radius:999px;background:color-mix(in srgb,var(--pri) 10%,var(--card));color:var(--tx);border:1px solid var(--br);font-weight:500;font-size:.88rem}
+.ricl{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--br)}.ricl small{display:block;color:var(--mut);font-size:.78rem}.recharts-legend-item-text{color:var(--mut)!important}

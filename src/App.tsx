@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createClient, type Session } from '@supabase/supabase-js'
-import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, LineChart, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
 const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL as string,
@@ -78,6 +78,14 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
   const [ultimo, setUltimo] = useState<number | null>(null)
   useEffect(() => setForza(false), [desc, imp, data])
   const manuale = useRef(false)
+  const [freq, setFreq] = useState<string[]>([])
+  useEffect(() => {
+    supabase.from('movimenti').select('descrizione').order('data', { ascending: false }).limit(500).then(({ data }) => {
+      const c = new Map<string, { n: string; k: number }>()
+      ;(data ?? []).forEach((r: { descrizione: string }) => { const k = r.descrizione.trim().toLowerCase(); const x = c.get(k) ?? { n: r.descrizione.trim(), k: 0 }; x.k++; c.set(k, x) })
+      setFreq([...c.values()].sort((a, b) => b.k - a.k).slice(0, 8).map((x) => x.n))
+    })
+  }, [])
   const classe = tipo === 'entrata' ? 'entrata' : 'uscita'
   const gruppi = useMemo(() => {
     const m = new Map<string, Sub[]>()
@@ -134,6 +142,7 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
       <h1>Nuovo movimento</h1>
       <label>Descrizione</label>
       <input value={desc} onChange={(e) => { setDesc(e.target.value); manuale.current = false }} placeholder="Es. Conad" autoCapitalize="sentences" />
+      {!desc && freq.length > 0 && <div className="chips">{freq.map((f) => <button type="button" className="chip" key={f} onClick={() => { setDesc(f); manuale.current = false }}>{f}</button>)}</div>}
       {hint && <div className="hint">{hint}</div>}
       <div className="row">
         <div><label>Importo (€)</label><input value={imp} onChange={(e) => setImp(e.target.value)} inputMode="decimal" placeholder="0,00" /></div>
@@ -232,7 +241,7 @@ function Mese({ versione, onBudget }: { versione: number; onBudget: () => void }
   )
 }
 
-type Tab = 'home' | 'nuovo' | 'mese' | 'movimenti'
+type Tab = 'home' | 'nuovo' | 'mese' | 'analisi' | 'movimenti'
 type Mov = { id: number; data: string; descrizione: string; importo: number; tipo: Tipo; straordinaria: boolean; sottocategoria_id: number; sottocategorie: { nome: string; categorie: { nome: string } } }
 type R = { id: number; data: string; descrizione: string; categoria: string; sottocategoria: string; importo: number; tipo: Tipo; straordinaria: boolean }
 type Conferma = { titolo: string; testo: string; ok: string; azione: () => void }
@@ -526,6 +535,97 @@ function Home({ versione }: { versione: number }) {
   )
 }
 
+const ym = (d: string) => d.slice(0, 7)
+const med = (a: number[]) => { const x = [...a].sort((p, q) => p - q); return x.length ? x[Math.floor(x.length / 2)] : 0 }
+const nomeBreve = (k: string) => new Date(+k.slice(0, 4), +k.slice(5) - 1, 1).toLocaleDateString('it-IT', { month: 'short' })
+
+function Analisi({ versione }: { versione: number }) {
+  const [m, setM] = useState(oggi().slice(0, 7))
+  const y = m.slice(0, 4)
+  const c1 = useRighe(y, versione), c2 = useRighe(String(Number(y) - 1), versione)
+  const tutte = useMemo(() => [...c2.d, ...c1.d].filter((r) => !r.straordinaria), [c1.d, c2.d])
+  const mese = (k: string) => tutte.filter((r) => ym(r.data) === k)
+  const cur = mese(m), prev = mese(sposta(m, -1))
+  const adesso = oggi()
+  const corrente = m === adesso.slice(0, 7)
+
+  const top = (() => {
+    const c = new Map<string, number>()
+    cur.filter((r) => r.tipo !== 'entrata').forEach((r) => c.set(r.sottocategoria, (c.get(r.sottocategoria) ?? 0) + netto(r)))
+    return [...c.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([nome, v]) => ({ nome, v: Math.round(v) }))
+  })()
+
+  const serie = Array.from({ length: 12 }, (_, i) => {
+    const k = sposta(m, i - 11), x = mese(k)
+    const u = somma(x), e = x.filter((r) => r.tipo === 'entrata').reduce((a, r) => a + r.importo, 0)
+    return { nome: nomeBreve(k), Uscite: Math.round(u), Entrate: Math.round(e), Tasso: e > 0 ? Math.round(((e - u) / e) * 100) : null }
+  })
+  const dati12 = serie.map((x, i) => ({ ...x, Media: Math.round(serie.slice(Math.max(0, i - 2), i + 1).reduce((a, z) => a + z.Uscite, 0) / Math.min(3, i + 1)) }))
+  const e12 = serie.reduce((a, x) => a + x.Entrate, 0), u12 = serie.reduce((a, x) => a + x.Uscite, 0)
+
+  const perCat = (x: R[]) => { const c = new Map<string, number>(); x.filter((r) => r.tipo !== 'entrata').forEach((r) => c.set(r.categoria, (c.get(r.categoria) ?? 0) + netto(r))); return c }
+  const a = perCat(cur), b = perCat(prev)
+  const conf = [...new Set([...a.keys(), ...b.keys()])].map((n) => ({ n, a: a.get(n) ?? 0, b: b.get(n) ?? 0 })).sort((p, q) => Math.abs(q.a - q.b) - Math.abs(p.a - p.b))
+
+  const nG = new Date(+y, +m.slice(5), 0).getDate(), nP = new Date(+sposta(m, -1).slice(0, 4), +sposta(m, -1).slice(5), 0).getDate()
+  const cum = (x: R[], n: number, fino: number) => { let t = 0; return Array.from({ length: n }, (_, i) => { t += somma(x.filter((r) => +r.data.slice(8) === i + 1)); return i + 1 > fino ? null : Math.round(t) }) }
+  const cA = cum(cur, 31, corrente ? +adesso.slice(8) : nG), cB = cum(prev, 31, nP)
+  const dCum = Array.from({ length: Math.max(nG, nP) }, (_, i) => ({ g: i + 1, 'Questo mese': cA[i], 'Mese scorso': cB[i] }))
+
+  const ric = (() => {
+    const gruppi = new Map<string, R[]>()
+    for (let i = 1; i <= 12; i++) mese(sposta(m, -i)).filter((r) => r.tipo === 'uscita').forEach((r) => { const k = r.descrizione.trim().toLowerCase(); gruppi.set(k, [...(gruppi.get(k) ?? []), r]) })
+    return [...gruppi.entries()].map(([k, rr]) => ({ k, rr, mesi: new Set(rr.map((r) => ym(r.data))).size }))
+      .filter((g) => g.mesi >= 9 && g.rr.length / g.mesi <= 2.5)
+      .map((g) => {
+        const giorno = Math.round(med(g.rr.map((r) => +r.data.slice(8)))), imp = med(g.rr.map((r) => r.importo))
+        const presente = cur.some((r) => r.tipo === 'uscita' && r.descrizione.trim().toLowerCase() === g.k)
+        return { nome: g.rr[0].descrizione.trim(), giorno, imp, presente, ritardo: corrente && +adesso.slice(8) > giorno + 3 }
+      }).sort((p, q) => p.giorno - q.giorno)
+  })()
+  const mancano = ric.filter((r) => !r.presente && (!corrente || r.ritardo)), attese = ric.filter((r) => !r.presente && corrente && !r.ritardo)
+
+  return (
+    <>
+      <div className="sel-mese">
+        <button className="ico" onClick={() => setM(sposta(m, -1))} aria-label="Mese precedente">‹</button><b>{nomeMese(m)}</b>
+        <button className="ico" onClick={() => setM(sposta(m, 1))} aria-label="Mese successivo">›</button>
+      </div>
+      <Stato st={c1.st === 'errore' || c2.st === 'errore' ? 'errore' : c1.st} riprova={() => { c1.riprova(); c2.riprova() }} />
+      <section className="card"><h2>Spese ricorrenti · {ric.length - mancano.length - attese.length} su {ric.length} registrate</h2>
+        {mancano.length === 0 && attese.length === 0 && <p className="msg">Tutte le voci abituali sono registrate.</p>}
+        {mancano.map((r) => <div className="ricl" key={r.nome}><span><b className="neg">Manca</b> · {r.nome}<small>di solito intorno al {r.giorno} del mese</small></span><span>{eur(r.imp)}</span></div>)}
+        {attese.length > 0 && <details><summary className="mut">In arrivo nei prossimi giorni ({attese.length})</summary>
+          {attese.map((r) => <div className="ricl" key={r.nome}><span>{r.nome}<small>atteso intorno al {r.giorno}</small></span><span>{eur(r.imp)}</span></div>)}</details>}
+        <p className="msg mut">Voci presenti quasi ogni mese negli ultimi 12 mesi (stima basata sulle abitudini passate).</p></section>
+      <section className="card"><h2>Prime 10 voci · {nomeMese(m)}</h2>
+        <div className="chart" style={{ height: Math.max(150, top.length * 30 + 16) }}><ResponsiveContainer width="100%" height="100%">
+          <BarChart data={top} layout="vertical" margin={{ top: 0, right: 34, left: 0, bottom: 0 }}>
+            <XAxis type="number" hide /><YAxis type="category" dataKey="nome" width={112} {...assi} /><Tooltip formatter={(v) => eur(Number(v))} />
+            <Bar dataKey="v" fill="var(--pri)" radius={[0, 4, 4, 0]} label={{ position: 'right', fontSize: 10, fill: 'var(--mut)' }} /></BarChart></ResponsiveContainer></div></section>
+      <section className="card"><h2>Ultimi 12 mesi</h2>
+        <div className="chart" style={{ height: 250 }}><ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={dati12} margin={{ top: 8, right: 0, left: -8, bottom: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--br)" /><XAxis dataKey="nome" {...assi} />
+            <YAxis tickFormatter={(v) => `${breve(v)} €`} width={46} {...assi} /><YAxis yAxisId="p" orientation="right" tickFormatter={(v) => `${v}%`} width={38} {...assi} />
+            <Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} />
+            <Bar dataKey="Uscite" fill="var(--neg)" radius={[3, 3, 0, 0]} /><Bar dataKey="Entrate" fill="var(--pos)" radius={[3, 3, 0, 0]} />
+            <Line dataKey="Media" name="Media mobile uscite" stroke="var(--tx)" strokeDasharray="4 3" dot={false} />
+            <Line yAxisId="p" dataKey="Tasso" name="Risparmio %" stroke="var(--pri)" strokeWidth={2} connectNulls /></ComposedChart></ResponsiveContainer></div>
+        <p className="msg">Tasso di risparmio sui 12 mesi: <b>{e12 > 0 ? `${Math.round(((e12 - u12) / e12) * 100)}%` : '—'}</b> <span className="mut">({eur(e12 - u12)} messi da parte). Escluse le operazioni straordinarie.</span></p></section>
+      <section className="card"><h2>Categorie rispetto al mese scorso</h2>
+        {conf.map((c) => { const d = c.a - c.b; return (
+          <div className="ricl" key={c.n}><span>{c.n}<small>{eur(c.a)} contro {eur(c.b)}</small></span>
+            <b className={d > 0 ? 'neg' : 'pos'}>{d > 0 ? '+' : '−'}{eur(Math.abs(d))}</b></div>) })}</section>
+      <section className="card"><h2>Spesa cumulata: questo mese e il precedente</h2>
+        <div className="chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={dCum} margin={{ top: 8, right: 6, left: -8, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--br)" /><XAxis dataKey="g" interval={4} {...assi} />
+          <YAxis tickFormatter={(v) => `${breve(v)} €`} width={46} {...assi} /><Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} />
+          <Line dataKey="Questo mese" stroke="var(--pri)" strokeWidth={2.5} dot={false} /><Line dataKey="Mese scorso" stroke="var(--mut)" strokeDasharray="4 3" dot={false} /></LineChart></ResponsiveContainer></div></section>
+    </>
+  )
+}
+
 type Tema = { colore: string; modo: 'auto' | 'chiaro' | 'scuro' }
 const COLORI = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#ca8a04', '#16a34a']
 const luce = (h: string) => {
@@ -562,7 +662,7 @@ function Menu({ tema, setTema, chiudi, esci, budget }: { tema: Tema; setTema: (t
 
 const TABS: [Tab, string, string][] = [
   ['home', 'Home', 'M3 11l9-8 9 8v10h-6v-6H9v6H3z'], ['nuovo', 'Nuovo', 'M12 5v14M5 12h14'],
-  ['mese', 'Mese', 'M4 20V10m6 10V4m6 16v-7m4 7H2'], ['movimenti', 'Movimenti', 'M4 6h16M4 12h16M4 18h10'],
+  ['mese', 'Mese', 'M4 20V10m6 10V4m6 16v-7m4 7H2'], ['analisi', 'Analisi', 'M3 17l6-6 4 4 8-8'], ['movimenti', 'Movimenti', 'M4 6h16M4 12h16M4 18h10'],
 ]
 const leggi = (): Tab => { const h = location.hash.replace('#/', '') as Tab; return TABS.some((t) => t[0] === h) ? h : 'home' }
 
@@ -621,6 +721,7 @@ export default function App() {
         {tab === 'home' && <Home versione={v} />}
         {tab === 'nuovo' && <Aggiungi subs={subs} onSaved={agg} />}
         {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} />}
+        {tab === 'analisi' && <Analisi versione={v} />}
         {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
       {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} />}
