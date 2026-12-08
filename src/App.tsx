@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createClient, type Session } from '@supabase/supabase-js'
+import { accoda, inCoda, invia, manca } from './coda'
 import { Bar, BarChart, CartesianGrid, Cell, ComposedChart, Legend, Line, LineChart, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 
 const supabase = createClient(
@@ -64,6 +65,24 @@ function Login() {
   )
 }
 
+function Preferite({ pref, setPref, note, chiudi }: { pref: string[]; setPref: (p: string[]) => void; note: { descrizione: string; n: number }[]; chiudi: () => void }) {
+  const [t, setT] = useState('')
+  const k = (x: string) => x.trim().toLowerCase()
+  const prop = t.trim() ? note.filter((n) => k(n.descrizione).includes(k(t)) && !pref.some((p) => k(p) === k(n.descrizione))).sort((a, b) => b.n - a.n).slice(0, 6) : []
+  const aggiungi = (x: string) => { if (x.trim() && !pref.some((p) => k(p) === k(x))) setPref([...pref, x.trim()]); setT('') }
+  return (
+    <div className="velo" onClick={chiudi}>
+      <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="line"><h2>Voci fisse</h2><button className="ico" onClick={chiudi} aria-label="Chiudi">✕</button></div>
+        <p className="mut">Queste descrizioni restano sempre tra i pulsanti rapidi di Nuovo movimento (su questo dispositivo).</p>
+        {pref.map((p) => <div className="ricl" key={p}><span>★ {p}</span><button className="ico" aria-label={`Rimuovi ${p}`} onClick={() => setPref(pref.filter((x) => x !== p))}>✕</button></div>)}
+        <input placeholder="Cerca una descrizione da aggiungere…" value={t} onChange={(e) => setT(e.target.value)} />
+        {prop.length > 0 && <ul className="auto">{prop.map((n) => <li key={n.descrizione}><button type="button" onClick={() => aggiungi(n.descrizione)}><b>{n.descrizione}</b></button></li>)}</ul>}
+      </div>
+    </div>
+  )
+}
+
 function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
   const [desc, setDesc] = useState('')
   const [imp, setImp] = useState('')
@@ -81,14 +100,14 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
   const [ultimo, setUltimo] = useState<number | null>(null)
   useEffect(() => setForza(false), [desc, imp, data])
   const manuale = useRef(false)
-  const [freq, setFreq] = useState<string[]>([])
-  useEffect(() => {
-    supabase.from('movimenti').select('descrizione').order('data', { ascending: false }).limit(500).then(({ data }) => {
-      const c = new Map<string, { n: string; k: number }>()
-      ;(data ?? []).forEach((r: { descrizione: string }) => { const k = r.descrizione.trim().toLowerCase(); const x = c.get(k) ?? { n: r.descrizione.trim(), k: 0 }; x.k++; c.set(k, x) })
-      setFreq([...c.values()].sort((a, b) => b.k - a.k).slice(0, 8).map((x) => x.n))
-    })
-  }, [])
+  type Nota = { descrizione: string; entrata: boolean; n: number; sottocategoria_id: number; categoria: string; sottocategoria: string }
+  const norm = (t: string) => t.trim().toLowerCase()
+  const [note, setNote] = useState<Nota[]>(() => { try { return JSON.parse(localStorage.getItem('noteCache') ?? '[]') } catch { return [] } })
+  const [pref, setPref] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('preferite') ?? '[]') } catch { return [] } })
+  const [gestPref, setGestPref] = useState(false)
+  useEffect(() => { localStorage.setItem('preferite', JSON.stringify(pref)) }, [pref])
+  const caricaNote = () => supabase.rpc('descrizioni_note').then(({ data }) => { if (data) { setNote(data as Nota[]); localStorage.setItem('noteCache', JSON.stringify(data)) } })
+  useEffect(() => { caricaNote() }, [])
   const classe = tipo === 'entrata' ? 'entrata' : 'uscita'
   const gruppi = useMemo(() => {
     const m = new Map<string, Sub[]>()
@@ -96,22 +115,21 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
     return [...m.entries()]
   }, [subs, classe])
 
-  // Suggerisce la sottocategoria dall'ultimo movimento con la stessa descrizione
+  // Suggerisce la sottocategoria dall'ultimo movimento con la stessa descrizione (ricerca locale: funziona anche senza rete)
   useEffect(() => {
-    if (!desc.trim()) { setHint(''); return }
-    const t = setTimeout(async () => {
-      const { data: r } = await supabase.rpc('suggerisci_sottocategoria', { p_descrizione: desc, p_tipo: classe })
-      const x = r?.[0]
-      if (x) {
-        setSug(x.sottocategoria_id); setHint(`Di solito: ${x.categoria} › ${x.sottocategoria}`)
-        if (!manuale.current) setSub(String(x.sottocategoria_id))
-      } else {
-        setSug(null); setHint('Descrizione nuova: scegli la sottocategoria')
-        if (!manuale.current) setSub('')
-      }
-    }, 350)
-    return () => clearTimeout(t)
-  }, [desc, classe])
+    if (!desc.trim()) { setHint(''); setSug(null); return }
+    const x = note.find((n) => norm(n.descrizione) === norm(desc) && n.entrata === (classe === 'entrata'))
+    if (x) {
+      setSug(x.sottocategoria_id); setHint(`Di solito: ${x.categoria} › ${x.sottocategoria}`)
+      if (!manuale.current) setSub(String(x.sottocategoria_id))
+    } else {
+      setSug(null); setHint('Descrizione nuova: scegli la sottocategoria')
+      if (!manuale.current) setSub('')
+    }
+  }, [desc, classe, note])
+  const proposte = desc.trim() ? note.filter((n) => n.entrata === (classe === 'entrata') && norm(n.descrizione).includes(norm(desc)) && norm(n.descrizione) !== norm(desc))
+    .sort((p, q) => Number(norm(q.descrizione).startsWith(norm(desc))) - Number(norm(p.descrizione).startsWith(norm(desc))) || q.n - p.n).slice(0, 6) : []
+  const chips = [...pref, ...note.filter((n) => !n.entrata && !pref.some((p) => norm(p) === norm(n.descrizione))).sort((p, q) => q.n - p.n).map((n) => n.descrizione)].slice(0, Math.max(8, pref.length))
 
   const annulla = async () => {
     await supabase.from('movimenti').delete().eq('id', ultimo)
@@ -127,15 +145,20 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
     setBusy(true); setUltimo(null)
     const importo = Math.round(n * 100) / 100
     if (!forza) {
-      const { count } = await supabase.from('movimenti').select('id', { count: 'exact', head: true }).eq('data', data).eq('importo', importo).eq('descrizione', desc.trim())
-      if ((count ?? 0) > 0) { setBusy(false); setForza(true); setMsg('Attenzione: esiste già un movimento identico in questa data. Tocca Salva di nuovo per confermare.'); return }
+      const { count, error: ed } = await supabase.from('movimenti').select('id', { count: 'exact', head: true }).eq('data', data).eq('importo', importo).eq('descrizione', desc.trim())
+      if (!ed && (count ?? 0) > 0) { setBusy(false); setForza(true); setMsg('Attenzione: esiste già un movimento identico in questa data. Tocca Salva di nuovo per confermare.'); return }
     }
-    const { data: ins, error } = await supabase.from('movimenti').insert({
-      data, descrizione: desc.trim(), sottocategoria_id: s.id, importo, tipo, straordinaria: straord,
-    }).select('id').single()
+    const payload = { data, descrizione: desc.trim(), sottocategoria_id: s.id, importo, tipo, straordinaria: straord }
+    const { data: ins, error } = await supabase.from('movimenti').insert(payload).select('id').single()
     setBusy(false)
+    if (error && manca(error)) {
+      accoda(payload)
+      setMsg(`Senza rete: ${desc.trim()} ${eur(n)} messo in coda, verrà inviato appena possibile`)
+      setDesc(''); setImp(''); setSub(''); setHint(''); setStraord(false); manuale.current = false
+      return
+    }
     if (error) { setMsg('Errore: ' + error.message); return }
-    setUltimo(ins.id)
+    setUltimo(ins.id); caricaNote()
     setMsg(`Salvato: ${desc.trim()} ${eur(n)} · ${s.cat} › ${s.nome}`)
     setDesc(''); setImp(''); setSub(''); setHint(''); setStraord(false); manuale.current = false
     onSaved()
@@ -146,7 +169,9 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
       <h1>Nuovo movimento</h1>
       <label>Descrizione</label>
       <input value={desc} onChange={(e) => { setDesc(e.target.value); manuale.current = false }} placeholder="Es. Conad" autoCapitalize="sentences" />
-      {!desc && freq.length > 0 && <div className="chips">{freq.map((f) => <button type="button" className="chip" key={f} onClick={() => { setDesc(f); manuale.current = false }}>{f}</button>)}</div>}
+      {proposte.length > 0 && <ul className="auto">{proposte.map((n) => <li key={n.descrizione}><button type="button" onClick={() => { setDesc(n.descrizione); manuale.current = false }}><b>{n.descrizione}</b><small>{n.categoria} › {n.sottocategoria}</small></button></li>)}</ul>}
+      {!desc && <div className="chips">{chips.map((f) => <button type="button" className="chip" key={f} onClick={() => { setDesc(f); manuale.current = false }}>{pref.some((p) => norm(p) === norm(f)) ? '★ ' : ''}{f}</button>)}<button type="button" className="chip piu" onClick={() => setGestPref(true)}>★ Scegli</button></div>}
+      {gestPref && <Preferite pref={pref} setPref={setPref} note={note.filter((n) => !n.entrata)} chiudi={() => setGestPref(false)} />}
       {hint && <div className="hint">{hint}</div>}
       <div className="row">
         <div><label>Importo (€)</label><input value={imp} onChange={(e) => setImp(e.target.value)} inputMode="decimal" placeholder="0,00" /></div>
@@ -177,8 +202,7 @@ function useBudget(v: number) {
   }, new Map<string, number>(), [v])
 }
 
-function Mese({ versione, onBudget }: { versione: number; onBudget: () => void }) {
-  const [mese, setMese] = useState(oggi().slice(0, 7))
+function Mese({ versione, onBudget, mese, setMese }: { versione: number; onBudget: () => void; mese: string; setMese: (m: string) => void }) {
   const [righe, setRighe] = useState<Riga[]>([])
   const [prec, setPrec] = useState<Riga[]>([])
   const [straord, setStraord] = useState(false)
@@ -207,11 +231,37 @@ function Mese({ versione, onBudget }: { versione: number; onBudget: () => void }
       const s = c.subs.get(x.sottocategoria) ?? { tot: 0, items: [] }
       c.tot += v; s.tot += v; s.items.push(x); c.subs.set(x.sottocategoria, s); cat.set(x.categoria, c)
     })
-    return { uscite, entrate, cat: [...cat.entries()].sort((a, b) => b[1].tot - a[1].tot) }
+    const ent = new Map<string, { tot: number; subs: Map<string, { tot: number; items: Riga[] }> }>()
+    ok.filter((x) => x.tipo === 'entrata').forEach((x) => {
+      const c = ent.get(x.categoria) ?? { tot: 0, subs: new Map() }, sx = c.subs.get(x.sottocategoria) ?? { tot: 0, items: [] }
+      c.tot += x.importo; sx.tot += x.importo; sx.items.push(x); c.subs.set(x.sottocategoria, sx); ent.set(x.categoria, c)
+    })
+    return { uscite, entrate, cat: [...cat.entries()].sort((a, b) => b[1].tot - a[1].tot), ent: [...ent.entries()].sort((a, b) => b[1].tot - a[1].tot) }
   }
   const T = useMemo(() => calcola(righe), [righe, straord])
   const P = useMemo(() => calcola(prec), [prec, straord])
   const max = Math.max(1, ...T.cat.map(([, c]) => c.tot))
+  const maxE = Math.max(1, ...T.ent.map(([, c]) => c.tot))
+  const albero = (lista: typeof T.cat, mx: number, conBudget: boolean) => (
+    <>
+        {lista.map(([nome, c]) => (
+          <details key={nome}>
+            <summary><div className="line"><span>{nome}</span><b>{eur(c.tot)}</b></div><div className="bar" style={{ width: `${Math.max(2, (c.tot / mx) * 100)}%` }} /></summary>
+            {[...c.subs.entries()].sort((a, b) => b[1].tot - a[1].tot).map(([sn, x]) => (
+              <details className="sd" key={sn}>
+                <summary><div className="sub"><span>{sn}</span><span>{eur(x.tot)}{(conBudget ? bud.d.get(`${nome}|${sn}`) : undefined) ? ` / ${eur((conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)!)}` : ''}</span></div>
+                  {(conBudget ? bud.d.get(`${nome}|${sn}`) : undefined) && <div className="pb"><i style={{ width: `${Math.min(100, (x.tot / (conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)!) * 100)}%`, background: x.tot > (conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)! ? 'var(--neg)' : x.tot > 0.9 * (conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)! ? '#ca8a04' : 'var(--pos)' }} /></div>}</summary>
+                {[...x.items].sort((a, b) => b.data.localeCompare(a.data)).map((r, i) => (
+                  <div className="it" key={i}><span>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')}</small></span>
+                    <span className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</span></div>
+                ))}
+              </details>
+            ))}
+          </details>
+        ))}
+    </>
+  )
+
   const delta = P.uscite > 0 ? ((T.uscite - P.uscite) / P.uscite) * 100 : null
 
   return (
@@ -232,21 +282,12 @@ function Mese({ versione, onBudget }: { versione: number; onBudget: () => void }
       <section className="card">
         <div className="line"><h2>Spese per categoria</h2><button className="sec" onClick={onBudget}>Budget</button></div>
         {T.cat.length === 0 && <p className="msg">Nessun movimento in questo mese.</p>}
-        {T.cat.map(([nome, c]) => (
-          <details key={nome}>
-            <summary><div className="line"><span>{nome}</span><b>{eur(c.tot)}</b></div><div className="bar" style={{ width: `${Math.max(2, (c.tot / max) * 100)}%` }} /></summary>
-            {[...c.subs.entries()].sort((a, b) => b[1].tot - a[1].tot).map(([sn, x]) => (
-              <details className="sd" key={sn}>
-                <summary><div className="sub"><span>{sn}</span><span>{eur(x.tot)}{bud.d.get(`${nome}|${sn}`) ? ` / ${eur(bud.d.get(`${nome}|${sn}`)!)}` : ''}</span></div>
-                  {bud.d.get(`${nome}|${sn}`) && <div className="pb"><i style={{ width: `${Math.min(100, (x.tot / bud.d.get(`${nome}|${sn}`)!) * 100)}%`, background: x.tot > bud.d.get(`${nome}|${sn}`)! ? 'var(--neg)' : x.tot > 0.9 * bud.d.get(`${nome}|${sn}`)! ? '#ca8a04' : 'var(--pos)' }} /></div>}</summary>
-                {[...x.items].sort((a, b) => b.data.localeCompare(a.data)).map((r, i) => (
-                  <div className="it" key={i}><span>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')}</small></span>
-                    <span className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</span></div>
-                ))}
-              </details>
-            ))}
-          </details>
-        ))}
+        {albero(T.cat, max, true)}
+      </section>
+      <section className="card">
+        <h2>Entrate per categoria</h2>
+        {T.ent.length === 0 && <p className="msg">Nessuna entrata in questo mese.</p>}
+        {albero(T.ent, maxE, false)}
       </section>
     </>
   )
@@ -317,7 +358,7 @@ function Modifica({ m, subs, chiudi, fatto }: { m: Mov; subs: Sub[]; chiudi: () 
 
 function Ultimi({ versione, onChange, subs }: { versione: number; onChange: () => void; subs: Sub[] }) {
   const [q, setQ] = useState(''), [qd, setQd] = useState('')
-  const [da, setDa] = useState(''), [a, setA] = useState(''), [cat, setCat] = useState(''), [tp, setTp] = useState('')
+  const [da, setDa] = useState(''), [a, setA] = useState(''), [cat, setCat] = useState(''), [tp, setTp] = useState(''), [sf, setSf] = useState('')
   const [mod, setMod] = useState<Mov | null>(null)
   useEffect(() => { const t = setTimeout(() => setQd(q), 300); return () => clearTimeout(t) }, [q])
   const { d: movs, st, riprova } = useCarica<Mov[]>(async () => {
@@ -327,11 +368,12 @@ function Ultimi({ versione, onChange, subs }: { versione: number; onChange: () =
     if (da) r = r.gte('data', da)
     if (a) r = r.lte('data', a)
     if (tp) r = r.eq('tipo', tp)
-    if (cat) r = r.in('sottocategoria_id', subs.filter((x) => x.cat === cat).map((x) => x.id))
+    if (sf) r = r.eq('sottocategoria_id', Number(sf))
+    else if (cat) r = r.in('sottocategoria_id', subs.filter((x) => x.cat === cat).map((x) => x.id))
     const { data, error } = await r
     if (error) throw error
     return (data ?? []) as unknown as Mov[]
-  }, [], [versione, qd, da, a, cat, tp, subs.length])
+  }, [], [versione, qd, da, a, cat, tp, sf, subs.length])
   return (
     <section className="card">
       <h1>Movimenti</h1>
@@ -341,7 +383,11 @@ function Ultimi({ versione, onChange, subs }: { versione: number; onChange: () =
         <input type="date" value={a} onChange={(e) => setA(e.target.value)} aria-label="Al" />
       </div>
       <div className="row filtri">
-        <select value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Categoria"><option value="">Tutte le categorie</option>{[...new Set(subs.map((x) => x.cat))].map((c) => <option key={c}>{c}</option>)}</select>
+        <select value={cat} onChange={(e) => { setCat(e.target.value); setSf('') }} aria-label="Categoria"><option value="">Tutte le categorie</option>{[...new Set(subs.map((x) => x.cat))].map((c) => <option key={c}>{c}</option>)}</select>
+        <select value={sf} onChange={(e) => setSf(e.target.value)} aria-label="Sottocategoria"><option value="">Tutte le sottocategorie</option>
+          {[...new Set(subs.filter((x) => !cat || x.cat === cat).map((x) => x.cat))].map((c) => <optgroup key={c} label={c}>{subs.filter((x) => x.cat === c).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}</optgroup>)}</select>
+      </div>
+      <div className="row filtri">
         <select value={tp} onChange={(e) => setTp(e.target.value)} aria-label="Tipo"><option value="">Tutti i tipi</option><option value="uscita">Uscite</option><option value="entrata">Entrate</option><option value="rimborso">Rimborsi</option></select>
       </div>
       <Stato st={st} riprova={riprova} />
@@ -507,10 +553,9 @@ function Foglio({ titolo, righe, chiudi }: { titolo: string; righe: R[]; chiudi:
   )
 }
 
-function Home({ versione, auto }: { versione: number; auto: boolean }) {
+function Home({ versione, auto, m, setM, vai }: { versione: number; auto: boolean; m: string; setM: (m: string) => void; vai: (t: Tab) => void }) {
   const [via, setVia] = useState(false)
   const on = auto || via
-  const [m, setM] = useState(oggi().slice(0, 7))
   const [giorno, setGiorno] = useState(oggi())
   const [anno, setAnno] = useState(oggi().slice(0, 4))
   const [foglio, setFoglio] = useState<string | null>(null)
@@ -562,9 +607,9 @@ function Home({ versione, auto }: { versione: number; auto: boolean }) {
       </div>
       <Stato st={cm.st === 'errore' ? 'errore' : ca.st === 'errore' ? 'errore' : cm.st} riprova={() => { cm.riprova(); ca.riprova() }} />
       <div className="kpi">
-        <div><small>Uscite</small><b className="neg">{eur(uscite)}</b></div>
-        <div><small>Entrate</small><b className="pos">{eur(entrate)}</b></div>
-        <div><small>Saldo</small><b className={entrate - uscite >= 0 ? 'pos' : 'neg'}>{eur(entrate - uscite)}</b></div>
+        <button onClick={() => vai('mese')}><small>Uscite</small><b className="neg">{eur(uscite)}</b></button>
+        <button onClick={() => vai('mese')}><small>Entrate</small><b className="pos">{eur(entrate)}</b></button>
+        <button onClick={() => vai('mese')}><small>Saldo</small><b className={entrate - uscite >= 0 ? 'pos' : 'neg'}>{eur(entrate - uscite)}</b></button>
       </div>
       {avvisi.length > 0 && <section className="card"><h2>Budget da tenere d'occhio</h2>
         {avvisi.map((x) => <div key={x.k} style={{ marginBottom: 8 }}><div className="line"><span>{x.nome}</span><b className={x.tot > x.b ? 'neg' : ''}>{eur(x.tot)} / {eur(x.b)} · {x.tot > x.b ? 'superato' : `${Math.round((x.tot / x.b) * 100)}%`}</b></div>
@@ -841,7 +886,10 @@ const leggi = (): Tab => { const h = location.hash.replace('#/', '') as Tab; ret
 export default function App() {
   const [session, setSession] = useState<Session | null | undefined>(undefined)
   const [tab, setTab] = useState<Tab>(leggi())
-  const [subs, setSubs] = useState<Sub[]>([])
+  const [subs, setSubs] = useState<Sub[]>(() => { try { return JSON.parse(localStorage.getItem('subsCache') ?? '[]') } catch { return [] } })
+  const [mese, setMese] = useState(oggi().slice(0, 7))
+  const [coda, setCoda] = useState(inCoda())
+  const [avvisoCoda, setAvvisoCoda] = useState('')
   const [v, setV] = useState(0)
   const [tema, setTema] = useState<Tema>(leggiTema)
   const [menu, setMenu] = useState(false)
@@ -874,10 +922,26 @@ export default function App() {
     supabase.from('sottocategorie').select('id,nome,ordine,categorie(nome,tipo,ordine,attiva)').eq('attiva', true)
       .then(({ data }) => {
         const rows = (data ?? []) as unknown as { id: number; nome: string; ordine: number; categorie: { nome: string; tipo: 'uscita' | 'entrata'; ordine: number; attiva: boolean } }[]
-        setSubs(rows.filter((r) => r.categorie.attiva).map((r) => ({ id: r.id, nome: r.nome, cat: r.categorie.nome, tipo: r.categorie.tipo, ordC: r.categorie.ordine, ordS: r.ordine }))
-          .sort((a, b) => a.ordC - b.ordC || a.ordS - b.ordS))
+        const nuove = rows.filter((r) => r.categorie.attiva).map((r) => ({ id: r.id, nome: r.nome, cat: r.categorie.nome, tipo: r.categorie.tipo, ordC: r.categorie.ordine, ordS: r.ordine }))
+          .sort((a, b) => a.ordC - b.ordC || a.ordS - b.ordS)
+        if (nuove.length) { setSubs(nuove); localStorage.setItem('subsCache', JSON.stringify(nuove)) }
       })
   }, [session, v])
+
+  const provaInvio = async () => {
+    if (!inCoda()) return
+    const r = await invia(supabase)
+    if (r.scartati.length) setAvvisoCoda(`Non accettato dal database: ${r.scartati.join('; ')}`)
+    if (r.inviati) setV((x) => x + 1)
+  }
+  useEffect(() => {
+    const aggiorna = () => setCoda(inCoda())
+    const online = () => { provaInvio() }
+    window.addEventListener('coda', aggiorna); window.addEventListener('online', online)
+    const t = setInterval(() => { if (navigator.onLine) provaInvio() }, 20000)
+    if (session) provaInvio()
+    return () => { window.removeEventListener('coda', aggiorna); window.removeEventListener('online', online); clearInterval(t) }
+  }, [session])
 
   if (session === undefined) return <main />
   if (!session) return <main><Login /></main>
@@ -886,16 +950,22 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <b className="logo">€ Budget familiare</b>
+        <b className="logo">Budget familiare</b>
         <nav className="nav" aria-label="Navigazione principale">
           {TABS.map(([t, nome, d]) => <button key={t} className={(tab === t ? 'on' : '') + (t === 'nuovo' ? ' cta' : '')} onClick={() => vai(t)} aria-current={tab === t ? 'page' : undefined}>{icona(d)}<span>{nome}</span></button>)}
         </nav>
         <button className="ico burger" onClick={() => setMenu(true)} aria-label="Apri il menu">{icona('M4 6h16M4 12h16M4 18h16')}</button>
       </header>
+      {(coda > 0 || avvisoCoda) && (
+        <div className="banner">
+          <span>{coda > 0 ? `${coda} moviment${coda === 1 ? 'o' : 'i'} in attesa di invio (senza rete). ` : ''}{avvisoCoda}</span>
+          {coda > 0 ? <button onClick={provaInvio}>Invia ora</button> : <button onClick={() => setAvvisoCoda('')}>Chiudi</button>}
+        </div>
+      )}
       <main>
-        {tab === 'home' && <Home versione={v} auto={auto} />}
+        {tab === 'home' && <Home versione={v} auto={auto} m={mese} setM={setMese} vai={vai} />}
         {tab === 'nuovo' && <Aggiungi subs={subs} onSaved={agg} />}
-        {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} />}
+        {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} mese={mese} setMese={setMese} />}
         {tab === 'analisi' && <Analisi versione={v} auto={auto} />}
         {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
