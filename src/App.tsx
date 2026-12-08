@@ -75,6 +75,9 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [forza, setForza] = useState(false)
+  const [sug, setSug] = useState<number | null>(null)
+  const [confDesc, setConfDesc] = useState(false)
+  useEffect(() => setConfDesc(false), [desc, sub, tipo])
   const [ultimo, setUltimo] = useState<number | null>(null)
   useEffect(() => setForza(false), [desc, imp, data])
   const manuale = useRef(false)
@@ -100,10 +103,10 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
       const { data: r } = await supabase.rpc('suggerisci_sottocategoria', { p_descrizione: desc, p_tipo: classe })
       const x = r?.[0]
       if (x) {
-        setHint(`Di solito: ${x.categoria} › ${x.sottocategoria}`)
+        setSug(x.sottocategoria_id); setHint(`Di solito: ${x.categoria} › ${x.sottocategoria}`)
         if (!manuale.current) setSub(String(x.sottocategoria_id))
       } else {
-        setHint('Descrizione nuova: scegli la sottocategoria')
+        setSug(null); setHint('Descrizione nuova: scegli la sottocategoria')
         if (!manuale.current) setSub('')
       }
     }, 350)
@@ -120,6 +123,7 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
     const n = parseFloat(imp.replace(',', '.'))
     const s = subs.find((x) => x.id === Number(sub) && x.tipo === classe)
     if (!desc.trim() || !(n > 0) || !s) { setMsg('Compila descrizione, importo e sottocategoria'); return }
+    if (sug && sug !== s.id && !confDesc) { setConfDesc(true); setMsg(`Attenzione: "${desc.trim()}" di solito è in ${hint.replace('Di solito: ', '')}. Tocca Salva di nuovo per confermare.`); return }
     setBusy(true); setUltimo(null)
     const importo = Math.round(n * 100) / 100
     if (!forza) {
@@ -164,6 +168,13 @@ function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
       {msg && <p className={'msg' + (/^(Errore|Compila|Attenzione)/.test(msg) ? ' err' : '')}>{msg}{ultimo && <button type="button" className="sec" style={{ marginLeft: 10 }} onClick={annulla}>Annulla</button>}</p>}
     </form>
   )
+}
+
+function useBudget(v: number) {
+  return useCarica(async () => {
+    const { data } = await supabase.from('sottocategorie').select('nome,budget_mensile,categorie(nome)').not('budget_mensile', 'is', null)
+    return new Map(((data ?? []) as unknown as { nome: string; budget_mensile: number; categorie: { nome: string } }[]).map((x) => [`${x.categorie.nome}|${x.nome}`, Number(x.budget_mensile)]))
+  }, new Map<string, number>(), [v])
 }
 
 function Mese({ versione, onBudget }: { versione: number; onBudget: () => void }) {
@@ -376,6 +387,76 @@ function Budget({ subs, chiudi, fatto }: { subs: Sub[]; chiudi: () => void; fatt
   )
 }
 
+type CatDb = { id: number; nome: string; tipo: 'uscita' | 'entrata'; attiva: boolean; ordine: number }
+type SubDb = { id: number; categoria_id: number; nome: string; attiva: boolean; ordine: number }
+function Categorie({ chiudi, fatto }: { chiudi: () => void; fatto: () => void }) {
+  const [n, setN] = useState(0)
+  const { d, st, riprova } = useCarica(async () => {
+    const [c, x] = await Promise.all([supabase.from('categorie').select('id,nome,tipo,attiva,ordine').order('ordine'), supabase.from('sottocategorie').select('id,categoria_id,nome,attiva,ordine').order('ordine')])
+    if (c.error || x.error) throw new Error('errore')
+    return { c: c.data as CatDb[], s: x.data as SubDb[] }
+  }, { c: [] as CatDb[], s: [] as SubDb[] }, [n])
+  const [edit, setEdit] = useState<{ k: 'categorie' | 'sottocategorie'; id: number; nome: string } | null>(null)
+  const [nuova, setNuova] = useState<{ cat: number | null; nome: string; tipo: 'uscita' | 'entrata' } | null>(null)
+  const [conf, setConf] = useState<Conferma | null>(null)
+  const [msg, setMsg] = useState('')
+  const ok = () => { setN((x) => x + 1); fatto() }
+  const errore = (e: { message: string } | null) => { if (e) setMsg(e.message.includes('duplicate') ? 'Esiste già una voce con questo nome' : e.message); return !!e }
+  const salvaNome = async () => { if (!edit || !edit.nome.trim()) return; const { error } = await supabase.from(edit.k).update({ nome: edit.nome.trim() }).eq('id', edit.id); if (!errore(error)) { setMsg(''); setEdit(null); ok() } }
+  const aggiungi = async () => {
+    if (!nuova || !nuova.nome.trim()) return
+    const { error } = nuova.cat === null
+      ? await supabase.from('categorie').insert({ nome: nuova.nome.trim(), tipo: nuova.tipo, ordine: Math.max(0, ...d.c.map((x) => x.ordine)) + 1 })
+      : await supabase.from('sottocategorie').insert({ categoria_id: nuova.cat, nome: nuova.nome.trim(), ordine: Math.max(0, ...d.s.filter((x) => x.categoria_id === nuova.cat).map((x) => x.ordine)) + 1 })
+    if (!errore(error)) { setMsg(''); setNuova(null); ok() }
+  }
+  const attiva = async (k: 'categorie' | 'sottocategorie', id: number, v: boolean) => { await supabase.from(k).update({ attiva: v }).eq('id', id); ok() }
+  const eliminaCat = (c: CatDb) => {
+    if (d.s.some((x) => x.categoria_id === c.id)) { setMsg(`"${c.nome}" contiene sottocategorie: eliminale o spostale prima.`); return }
+    setConf({ titolo: 'Eliminare la categoria?', testo: c.nome, ok: 'Elimina', azione: async () => { const { error } = await supabase.from('categorie').delete().eq('id', c.id); if (!errore(error)) { setMsg(''); ok() } } })
+  }
+  const eliminaSub = async (x: SubDb) => {
+    const { count } = await supabase.from('movimenti').select('id', { count: 'exact', head: true }).eq('sottocategoria_id', x.id)
+    if ((count ?? 0) > 0) setConf({ titolo: 'Non si può eliminare', testo: `"${x.nome}" ha ${count} movimenti. Puoi disattivarla: resta nello storico ma non compare più nei nuovi inserimenti.`, ok: 'Disattiva', azione: () => attiva('sottocategorie', x.id, false) })
+    else setConf({ titolo: 'Eliminare la sottocategoria?', testo: x.nome, ok: 'Elimina', azione: async () => { const { error } = await supabase.from('sottocategorie').delete().eq('id', x.id); if (!errore(error)) { setMsg(''); ok() } } })
+  }
+  const riga = (k: 'categorie' | 'sottocategorie', id: number, nome: string, att: boolean, elimina: () => void) => (
+    <div className="gest" key={k + id}>
+      {edit && edit.k === k && edit.id === id
+        ? <><input value={edit.nome} autoFocus onChange={(e) => setEdit({ ...edit, nome: e.target.value })} /><button className="sec" onClick={salvaNome}>OK</button><button className="ico" onClick={() => setEdit(null)} aria-label="Annulla">✕</button></>
+        : <><span className={att ? '' : 'mut off'}>{nome}{!att && ' (disattivata)'}</span>
+          <button className="ico" onClick={() => setEdit({ k, id, nome })} aria-label="Rinomina">✎</button>
+          <button className="ico" onClick={() => attiva(k, id, !att)} aria-label={att ? 'Disattiva' : 'Attiva'}>{att ? '⏸' : '▶'}</button>
+          <button className="ico" onClick={elimina} aria-label="Elimina">🗑</button></>}
+    </div>
+  )
+  return (
+    <div className="velo" onClick={chiudi}>
+      <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="line"><h2>Categorie e sottocategorie</h2><button className="ico" onClick={chiudi} aria-label="Chiudi">✕</button></div>
+        <p className="mut">✎ rinomina · ⏸ disattiva (resta nello storico) · 🗑 elimina.</p>
+        {msg && <p className="msg err">{msg}</p>}
+        <Stato st={st} riprova={riprova} />
+        {d.c.map((c) => (
+          <div className="gcat" key={c.id}>
+            {riga('categorie', c.id, `${c.nome} (${c.tipo === 'uscita' ? 'uscite' : 'entrate'})`, c.attiva, () => eliminaCat(c))}
+            {d.s.filter((x) => x.categoria_id === c.id).map((x) => <div className="gsub" key={x.id}>{riga('sottocategorie', x.id, x.nome, x.attiva, () => eliminaSub(x))}</div>)}
+            {nuova && nuova.cat === c.id
+              ? <div className="gest gsub"><input placeholder="Nome sottocategoria" autoFocus value={nuova.nome} onChange={(e) => setNuova({ ...nuova, nome: e.target.value })} /><button className="sec" onClick={aggiungi}>Aggiungi</button><button className="ico" onClick={() => setNuova(null)} aria-label="Annulla">✕</button></div>
+              : <button className="sec gsub" onClick={() => setNuova({ cat: c.id, nome: '', tipo: c.tipo })}>＋ Sottocategoria</button>}
+          </div>
+        ))}
+        {nuova && nuova.cat === null
+          ? <div className="gest"><input placeholder="Nome categoria" autoFocus value={nuova.nome} onChange={(e) => setNuova({ ...nuova, nome: e.target.value })} />
+            <select value={nuova.tipo} onChange={(e) => setNuova({ ...nuova, tipo: e.target.value as 'uscita' | 'entrata' })}><option value="uscita">Uscite</option><option value="entrata">Entrate</option></select>
+            <button className="sec" onClick={aggiungi}>Aggiungi</button><button className="ico" onClick={() => setNuova(null)} aria-label="Annulla">✕</button></div>
+          : <button onClick={() => setNuova({ cat: null, nome: '', tipo: 'uscita' })}>＋ Nuova categoria</button>}
+        <Dialogo c={conf} chiudi={() => setConf(null)} />
+      </div>
+    </div>
+  )
+}
+
 async function esportaCsv() {
   const out: Record<string, unknown>[] = []
   for (let p = 0; ; p++) {
@@ -408,7 +489,7 @@ async function righeAnno(anno: string) {
   }
   return out
 }
-function useRighe(anno: string, v: number) { return useCarica<R[]>(() => righeAnno(anno), [], [anno, v]) }
+function useRighe(anno: string, v: number, on = true) { return useCarica<R[]>(() => (on ? righeAnno(anno) : Promise.resolve([])), [], [anno, v, on]) }
 
 function Foglio({ titolo, righe, chiudi }: { titolo: string; righe: R[]; chiudi: () => void }) {
   return (
@@ -426,14 +507,20 @@ function Foglio({ titolo, righe, chiudi }: { titolo: string; righe: R[]; chiudi:
   )
 }
 
-function Home({ versione }: { versione: number }) {
+function Home({ versione, auto }: { versione: number; auto: boolean }) {
+  const [via, setVia] = useState(false)
+  const on = auto || via
   const [m, setM] = useState(oggi().slice(0, 7))
   const [giorno, setGiorno] = useState(oggi())
   const [anno, setAnno] = useState(oggi().slice(0, 4))
   const [foglio, setFoglio] = useState<string | null>(null)
-  const cm = useRighe(m.slice(0, 4), versione)
-  const ca = useRighe(anno, versione)
+  const cm = useRighe(m.slice(0, 4), versione, on)
+  const ca = useRighe(anno, versione, on)
+  const cp = useRighe(String(Number(m.slice(0, 4)) - 1), versione, on)
+  const bud = useBudget(versione)
   const rm = cm.d, ra = ca.d
+  const [catSel, setCatSel] = useState<string | null>(null)
+  useEffect(() => { setCatSel(null); setFoglio(null) }, [m])
   const mr = useMemo(() => rm.filter((r) => r.data.startsWith(m)), [rm, m])
   const okm = mr.filter((r) => !r.straordinaria)
   const uscite = somma(okm)
@@ -448,6 +535,8 @@ function Home({ versione }: { versione: number }) {
     const x = ra.filter((r) => !r.straordinaria && r.data.startsWith(k))
     return { k, nome: new Date(2000, i, 1).toLocaleDateString('it-IT', { month: 'short' }), Uscite: somma(x), Entrate: x.filter((r) => r.tipo === 'entrata').reduce((a, r) => a + r.importo, 0) }
   })
+  const pm = sposta(m, -1)
+  const prevMese = [...cp.d, ...rm].filter((r) => !r.straordinaria && r.data.startsWith(pm))
   const cats = useMemo(() => {
     const c = new Map<string, number>()
     okm.filter((r) => r.tipo !== 'entrata').forEach((r) => c.set(r.categoria, (c.get(r.categoria) ?? 0) + netto(r)))
@@ -459,6 +548,9 @@ function Home({ versione }: { versione: number }) {
   const sel = (d: number) => `${m}-${String(d).padStart(2, '0')}`
   const giornoLungo = (d: string) => new Date(d).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })
 
+  if (!on) return <section className="card"><h2>Caricamento automatico disattivato</h2><p className="msg mut">Puoi riattivarlo dal menu. Intanto puoi caricare i dati solo ora.</p><button onClick={() => setVia(true)}>Carica i dati</button></section>
+  const avvisi = [...okm.filter((r) => r.tipo !== 'entrata').reduce((c, r) => c.set(`${r.categoria}|${r.sottocategoria}`, (c.get(`${r.categoria}|${r.sottocategoria}`) ?? 0) + netto(r)), new Map<string, number>()).entries()]
+    .map(([k, tot]) => ({ k, nome: k.split('|')[1], tot, b: bud.d.get(k) ?? 0 })).filter((x) => x.b > 0 && x.tot >= 0.8 * x.b).sort((p, q) => q.tot / q.b - p.tot / p.b)
   return (
     <>
       <div className="sel-mese">
@@ -474,8 +566,18 @@ function Home({ versione }: { versione: number }) {
         <div><small>Entrate</small><b className="pos">{eur(entrate)}</b></div>
         <div><small>Saldo</small><b className={entrate - uscite >= 0 ? 'pos' : 'neg'}>{eur(entrate - uscite)}</b></div>
       </div>
+      {avvisi.length > 0 && <section className="card"><h2>Budget da tenere d'occhio</h2>
+        {avvisi.map((x) => <div key={x.k} style={{ marginBottom: 8 }}><div className="line"><span>{x.nome}</span><b className={x.tot > x.b ? 'neg' : ''}>{eur(x.tot)} / {eur(x.b)} · {x.tot > x.b ? 'superato' : `${Math.round((x.tot / x.b) * 100)}%`}</b></div>
+          <div className="pb"><i style={{ width: `${Math.min(100, (x.tot / x.b) * 100)}%`, background: x.tot > x.b ? 'var(--neg)' : '#ca8a04' }} /></div></div>)}</section>}
       <div className="griglia">
         <section className="card">
+          <div className="sel-mese">
+            <button className="ico" onClick={() => setM(sposta(m, -12))} aria-label="Anno precedente">«</button>
+            <button className="ico" onClick={() => setM(sposta(m, -1))} aria-label="Mese precedente">‹</button>
+            <b>{nomeMese(m)}</b>
+            <button className="ico" onClick={() => setM(sposta(m, 1))} aria-label="Mese successivo">›</button>
+            <button className="ico" onClick={() => setM(sposta(m, 12))} aria-label="Anno successivo">»</button>
+          </div>
           <div className="cal">
             {['L', 'M', 'M', 'G', 'V', 'S', 'D'].map((d, i) => <span key={i} className="dn">{d}</span>)}
             {Array.from({ length: offset }, (_, i) => <span key={'v' + i} />)}
@@ -493,6 +595,27 @@ function Home({ versione }: { versione: number }) {
           ))}
         </section>
         <div>
+          <section className="card"><h2>Spese per categoria · {nomeMese(m)}</h2>
+            {cats.length === 0 ? <p className="msg">Nessuna spesa in questo mese.</p> : (
+              <div className="torta">
+                <div className="ciambella"><ResponsiveContainer width="100%" height="100%"><PieChart>
+                  <Pie data={cats} dataKey="v" nameKey="nome" innerRadius="58%" outerRadius="95%" paddingAngle={1} stroke="none" cursor="pointer" onClick={(_, i) => setCatSel(cats[i].nome)}>
+                    {cats.map((c, i) => <Cell key={c.nome} fill={colorCat(i)} opacity={catSel && catSel !== c.nome ? 0.35 : 1} />)}</Pie>
+                  <Tooltip formatter={(v) => eur(Number(v))} /></PieChart></ResponsiveContainer></div>
+                <ul className="legenda">{cats.map((c, i) => (
+                  <li key={c.nome} className="clic" onClick={() => setCatSel(c.nome)}><i style={{ background: colorCat(i) }} /><span>{c.nome}</span><b>{((c.v / totCat) * 100).toFixed(1).replace('.', ',')}%</b><span className="mut">{eur(c.v)}</span></li>))}</ul>
+              </div>)}
+          
+            {catSel && (
+              <div className="dett">
+                <div className="line"><h2>{catSel} · {eur(cats.find((c) => c.nome === catSel)?.v ?? 0)}</h2><button className="ico" onClick={() => setCatSel(null)} aria-label="Chiudi dettaglio">✕</button></div>
+                {okm.filter((r) => r.categoria === catSel && r.tipo !== 'entrata').sort((p, q) => q.data.localeCompare(p.data) || q.id - p.id).map((r) => (
+                  <div className="mov" key={r.id}><div>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')} · {r.sottocategoria}</small></div>
+                    <b className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</b></div>
+                ))}
+              </div>
+            )}
+          </section>
           <section className="card"><h2>Uscite per giorno · {nomeMese(m)}</h2>
             <div className="chart"><ResponsiveContainer width="100%" height="100%">
               <BarChart data={perGiorno} margin={{ top: 8, right: 4, left: -8, bottom: 0 }}>
@@ -501,21 +624,21 @@ function Home({ versione }: { versione: number }) {
                 <YAxis tickFormatter={(v) => `${breve(v)} €`} width={48} {...assi} />
                 {media > 0 && <ReferenceLine y={media} stroke="var(--neg)" strokeDasharray="5 4" label={{ value: `media ${eur(media)}`, position: 'insideTopRight', fontSize: 10, fill: 'var(--neg)' }} />}
                 <Bar dataKey="v" radius={[3, 3, 0, 0]} cursor="pointer" onClick={(_, i) => { setGiorno(sel(i + 1)); setFoglio(sel(i + 1)) }}>
-                  {perGiorno.map((d) => <Cell key={d.g} fill="var(--pri)" />)}
+                  {perGiorno.map((d) => <Cell key={d.g} fill="var(--pri)" opacity={foglio && foglio !== sel(d.g) ? 0.4 : 1} />)}
                 </Bar>
               </BarChart></ResponsiveContainer></div>
+            {foglio && (
+              <div className="dett">
+                <div className="line"><h2>{giornoLungo(foglio)} · {eur(somma(mr.filter((r) => r.data === foglio && !r.straordinaria)))}</h2><button className="ico" onClick={() => setFoglio(null)} aria-label="Chiudi dettaglio">✕</button></div>
+                {mr.filter((r) => r.data === foglio).length === 0 && <p className="msg">Nessun movimento.</p>}
+                {mr.filter((r) => r.data === foglio).map((r) => (
+                  <div className="mov" key={r.id}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
+                    <b className={r.tipo === 'uscita' ? 'neg' : 'pos'}>{r.tipo === 'uscita' ? '−' : '+'}{eur(r.importo)}</b></div>
+                ))}
+              </div>
+            )}
             <p className="msg mut">Tocca una barra per vedere i movimenti del giorno. Escluse le operazioni straordinarie.</p></section>
-          <section className="card"><h2>Spese per categoria · {nomeMese(m)}</h2>
-            {cats.length === 0 ? <p className="msg">Nessuna spesa in questo mese.</p> : (
-              <div className="torta">
-                <div className="ciambella"><ResponsiveContainer width="100%" height="100%"><PieChart>
-                  <Pie data={cats} dataKey="v" nameKey="nome" innerRadius="58%" outerRadius="95%" paddingAngle={1} stroke="none">
-                    {cats.map((c, i) => <Cell key={c.nome} fill={colorCat(i)} />)}</Pie>
-                  <Tooltip formatter={(v) => eur(Number(v))} /></PieChart></ResponsiveContainer></div>
-                <ul className="legenda">{cats.map((c, i) => (
-                  <li key={c.nome}><i style={{ background: colorCat(i) }} /><span>{c.nome}</span><b>{((c.v / totCat) * 100).toFixed(1).replace('.', ',')}%</b><span className="mut">{eur(c.v)}</span></li>))}</ul>
-              </div>)}
-          </section>
+          <Cumulata cur={okm} prev={prevMese} m={m} />
           <section className="card">
             <div className="sel-mese"><button className="ico" onClick={() => setAnno(String(Number(anno) - 1))} aria-label="Anno precedente">‹</button><b>Anno {anno}</b>
               <button className="ico" onClick={() => setAnno(String(Number(anno) + 1))} aria-label="Anno successivo">›</button></div>
@@ -530,8 +653,24 @@ function Home({ versione }: { versione: number }) {
             <p className="msg mut">Tocca un mese per aprirlo qui sopra. Escluse le operazioni straordinarie.</p></section>
         </div>
       </div>
-      {foglio && <Foglio titolo={giornoLungo(foglio)} righe={mr.filter((r) => r.data === foglio)} chiudi={() => setFoglio(null)} />}
     </>
+  )
+}
+
+function Cumulata({ cur, prev, m }: { cur: R[]; prev: R[]; m: string }) {
+  const adesso = oggi(), pm = sposta(m, -1)
+  const nG = new Date(+m.slice(0, 4), +m.slice(5), 0).getDate(), nP = new Date(+pm.slice(0, 4), +pm.slice(5), 0).getDate()
+  const cum = (x: R[], fino: number) => { let t = 0; return Array.from({ length: 31 }, (_, i) => { t += somma(x.filter((r) => +r.data.slice(8) === i + 1)); return i + 1 > fino ? null : Math.round(t) }) }
+  const A = cum(cur, m === adesso.slice(0, 7) ? +adesso.slice(8) : nG), B = cum(prev, nP)
+  const dati = Array.from({ length: Math.max(nG, nP) }, (_, i) => ({ g: i + 1, a: A[i], b: B[i] }))
+  return (
+    <section className="card"><h2>Spesa cumulata · {nomeMese(m)} e mese precedente</h2>
+      <div className="chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={dati} margin={{ top: 8, right: 6, left: -8, bottom: 0 }}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--br)" /><XAxis dataKey="g" interval={4} {...assi} />
+        <YAxis tickFormatter={(v) => `${breve(v)} €`} width={46} {...assi} /><Tooltip formatter={(v) => eur(Number(v))} labelFormatter={(g) => `Giorno ${g}`} /><Legend wrapperStyle={{ fontSize: 11 }} />
+        <Line dataKey="a" name={nomeMese(m)} stroke="var(--pri)" strokeWidth={2.5} dot={false} />
+        <Line dataKey="b" name={nomeMese(pm)} stroke="var(--mut)" strokeDasharray="4 3" dot={false} /></LineChart></ResponsiveContainer></div>
+      <p className="msg mut">Escluse le operazioni straordinarie.</p></section>
   )
 }
 
@@ -539,10 +678,41 @@ const ym = (d: string) => d.slice(0, 7)
 const med = (a: number[]) => { const x = [...a].sort((p, q) => p - q); return x.length ? x[Math.floor(x.length / 2)] : 0 }
 const nomeBreve = (k: string) => new Date(+k.slice(0, 4), +k.slice(5) - 1, 1).toLocaleDateString('it-IT', { month: 'short' })
 
-function Analisi({ versione }: { versione: number }) {
+function Ricorrenze({ lista, candidate, chiudi, fatto }: { lista: { id: number; descrizione: string; giorno: number; importo: number | null }[]; candidate: { nome: string; giorno: number; imp: number }[]; chiudi: () => void; fatto: () => void }) {
+  const [d, setD] = useState(''), [g, setG] = useState(''), [i, setI] = useState(''), [err, setErr] = useState('')
+  const aggiungi = async (descr: string, giorno: number, imp: number | null) => {
+    const { error } = await supabase.from('ricorrenze').insert({ descrizione: descr.trim(), giorno, importo: imp && imp > 0 ? Math.round(imp * 100) / 100 : null })
+    if (error) setErr(error.message.includes('duplicate') ? 'Questa voce è già nell\'elenco' : error.message); else { setErr(''); setD(''); setG(''); setI(''); fatto() }
+  }
+  const manuale = () => { const gg = parseInt(g); if (!d.trim() || !(gg >= 1 && gg <= 31)) { setErr('Indica descrizione e giorno del mese (1-31)'); return } aggiungi(d, gg, parseFloat(i.replace(',', '.')) || null) }
+  return (
+    <div className="velo" onClick={chiudi}>
+      <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <div className="line"><h2>Spese ricorrenti</h2><button className="ico" onClick={chiudi} aria-label="Chiudi">✕</button></div>
+        <p className="mut">Scegli le voci che si ripetono ogni mese: l'app ti avvisa se una manca.</p>
+        {lista.map((r) => <div className="ricl" key={r.id}><span>{r.descrizione}<small>giorno {r.giorno}{r.importo ? ` · ${eur(r.importo)}` : ''}</small></span>
+          <button className="ico" aria-label="Rimuovi" onClick={async () => { await supabase.from('ricorrenze').delete().eq('id', r.id); fatto() }}>✕</button></div>)}
+        <h2>Aggiungi</h2>
+        <input placeholder="Descrizione (es. Mutuo)" value={d} onChange={(e) => setD(e.target.value)} />
+        <div className="row filtri"><input placeholder="Giorno" inputMode="numeric" value={g} onChange={(e) => setG(e.target.value)} /><input placeholder="Importo (facoltativo)" inputMode="decimal" value={i} onChange={(e) => setI(e.target.value)} /></div>
+        {err && <p className="msg err">{err}</p>}
+        <button onClick={manuale}>Aggiungi alle ricorrenti</button>
+        {candidate.length > 0 && <><h2>Suggerite dalle abitudini</h2>
+          {candidate.map((c) => <div className="ricl" key={c.nome}><span>{c.nome}<small>di solito intorno al {c.giorno} · {eur(c.imp)}</small></span><button className="sec" onClick={() => aggiungi(c.nome, c.giorno, c.imp)}>Aggiungi</button></div>)}</>}
+      </div>
+    </div>
+  )
+}
+
+function Analisi({ versione, auto }: { versione: number; auto: boolean }) {
+  const [via, setVia] = useState(false)
+  const on = auto || via
+  const [gestRic, setGestRic] = useState(false)
+  const [nr, setNr] = useState(0)
   const [m, setM] = useState(oggi().slice(0, 7))
   const y = m.slice(0, 4)
-  const c1 = useRighe(y, versione), c2 = useRighe(String(Number(y) - 1), versione)
+  const c1 = useRighe(y, versione, on), c2 = useRighe(String(Number(y) - 1), versione, on)
+  const rc = useCarica(async () => { const { data, error } = await supabase.from('ricorrenze').select('id,descrizione,giorno,importo').eq('attiva', true).order('giorno'); if (error) throw error; return (data ?? []) as { id: number; descrizione: string; giorno: number; importo: number | null }[] }, [], [nr, versione])
   const tutte = useMemo(() => [...c2.d, ...c1.d].filter((r) => !r.straordinaria), [c1.d, c2.d])
   const mese = (k: string) => tutte.filter((r) => ym(r.data) === k)
   const cur = mese(m), prev = mese(sposta(m, -1))
@@ -567,12 +737,8 @@ function Analisi({ versione }: { versione: number }) {
   const a = perCat(cur), b = perCat(prev)
   const conf = [...new Set([...a.keys(), ...b.keys()])].map((n) => ({ n, a: a.get(n) ?? 0, b: b.get(n) ?? 0 })).sort((p, q) => Math.abs(q.a - q.b) - Math.abs(p.a - p.b))
 
-  const nG = new Date(+y, +m.slice(5), 0).getDate(), nP = new Date(+sposta(m, -1).slice(0, 4), +sposta(m, -1).slice(5), 0).getDate()
-  const cum = (x: R[], n: number, fino: number) => { let t = 0; return Array.from({ length: n }, (_, i) => { t += somma(x.filter((r) => +r.data.slice(8) === i + 1)); return i + 1 > fino ? null : Math.round(t) }) }
-  const cA = cum(cur, 31, corrente ? +adesso.slice(8) : nG), cB = cum(prev, 31, nP)
-  const dCum = Array.from({ length: Math.max(nG, nP) }, (_, i) => ({ g: i + 1, 'Questo mese': cA[i], 'Mese scorso': cB[i] }))
 
-  const ric = (() => {
+  const candidate = (() => {
     const gruppi = new Map<string, R[]>()
     for (let i = 1; i <= 12; i++) mese(sposta(m, -i)).filter((r) => r.tipo === 'uscita').forEach((r) => { const k = r.descrizione.trim().toLowerCase(); gruppi.set(k, [...(gruppi.get(k) ?? []), r]) })
     return [...gruppi.entries()].map(([k, rr]) => ({ k, rr, mesi: new Set(rr.map((r) => ym(r.data))).size }))
@@ -583,8 +749,14 @@ function Analisi({ versione }: { versione: number }) {
         return { nome: g.rr[0].descrizione.trim(), giorno, imp, presente, ritardo: corrente && +adesso.slice(8) > giorno + 3 }
       }).sort((p, q) => p.giorno - q.giorno)
   })()
+  const norm = (t: string) => t.trim().toLowerCase()
+  const ric = rc.d.map((r) => {
+    const presente = cur.some((x) => x.tipo === 'uscita' && norm(x.descrizione) === norm(r.descrizione))
+    return { ...r, presente, ritardo: corrente && +adesso.slice(8) > r.giorno + 3 }
+  })
   const mancano = ric.filter((r) => !r.presente && (!corrente || r.ritardo)), attese = ric.filter((r) => !r.presente && corrente && !r.ritardo)
-
+  const nuoveCand = candidate.filter((c) => !rc.d.some((r) => norm(r.descrizione) === norm(c.nome)))
+  if (!on) return <section className="card"><h2>Caricamento automatico disattivato</h2><p className="msg mut">Puoi riattivarlo dal menu.</p><button onClick={() => setVia(true)}>Carica i dati</button></section>
   return (
     <>
       <div className="sel-mese">
@@ -592,12 +764,6 @@ function Analisi({ versione }: { versione: number }) {
         <button className="ico" onClick={() => setM(sposta(m, 1))} aria-label="Mese successivo">›</button>
       </div>
       <Stato st={c1.st === 'errore' || c2.st === 'errore' ? 'errore' : c1.st} riprova={() => { c1.riprova(); c2.riprova() }} />
-      <section className="card"><h2>Spese ricorrenti · {ric.length - mancano.length - attese.length} su {ric.length} registrate</h2>
-        {mancano.length === 0 && attese.length === 0 && <p className="msg">Tutte le voci abituali sono registrate.</p>}
-        {mancano.map((r) => <div className="ricl" key={r.nome}><span><b className="neg">Manca</b> · {r.nome}<small>di solito intorno al {r.giorno} del mese</small></span><span>{eur(r.imp)}</span></div>)}
-        {attese.length > 0 && <details><summary className="mut">In arrivo nei prossimi giorni ({attese.length})</summary>
-          {attese.map((r) => <div className="ricl" key={r.nome}><span>{r.nome}<small>atteso intorno al {r.giorno}</small></span><span>{eur(r.imp)}</span></div>)}</details>}
-        <p className="msg mut">Voci presenti quasi ogni mese negli ultimi 12 mesi (stima basata sulle abitudini passate).</p></section>
       <section className="card"><h2>Prime 10 voci · {nomeMese(m)}</h2>
         <div className="chart" style={{ height: Math.max(150, top.length * 30 + 16) }}><ResponsiveContainer width="100%" height="100%">
           <BarChart data={top} layout="vertical" margin={{ top: 0, right: 34, left: 0, bottom: 0 }}>
@@ -613,15 +779,19 @@ function Analisi({ versione }: { versione: number }) {
             <Line dataKey="Media" name="Media mobile uscite" stroke="var(--tx)" strokeDasharray="4 3" dot={false} />
             <Line yAxisId="p" dataKey="Tasso" name="Risparmio %" stroke="var(--pri)" strokeWidth={2} connectNulls /></ComposedChart></ResponsiveContainer></div>
         <p className="msg">Tasso di risparmio sui 12 mesi: <b>{e12 > 0 ? `${Math.round(((e12 - u12) / e12) * 100)}%` : '—'}</b> <span className="mut">({eur(e12 - u12)} messi da parte). Escluse le operazioni straordinarie.</span></p></section>
+      <Cumulata cur={cur} prev={prev} m={m} />
       <section className="card"><h2>Categorie rispetto al mese scorso</h2>
         {conf.map((c) => { const d = c.a - c.b; return (
           <div className="ricl" key={c.n}><span>{c.n}<small>{eur(c.a)} contro {eur(c.b)}</small></span>
             <b className={d > 0 ? 'neg' : 'pos'}>{d > 0 ? '+' : '−'}{eur(Math.abs(d))}</b></div>) })}</section>
-      <section className="card"><h2>Spesa cumulata: questo mese e il precedente</h2>
-        <div className="chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={dCum} margin={{ top: 8, right: 6, left: -8, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--br)" /><XAxis dataKey="g" interval={4} {...assi} />
-          <YAxis tickFormatter={(v) => `${breve(v)} €`} width={46} {...assi} /><Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} />
-          <Line dataKey="Questo mese" stroke="var(--pri)" strokeWidth={2.5} dot={false} /><Line dataKey="Mese scorso" stroke="var(--mut)" strokeDasharray="4 3" dot={false} /></LineChart></ResponsiveContainer></div></section>
+      <section className="card"><div className="line"><h2>Spese ricorrenti · {ric.length - mancano.length - attese.length} su {ric.length} registrate</h2><button className="sec" onClick={() => setGestRic(true)}>Gestisci</button></div>
+        <Stato st={rc.st} riprova={rc.riprova} />
+        {rc.st === 'ok' && ric.length === 0 && <p className="msg">Nessuna ricorrenza impostata: tocca Gestisci per sceglierle.</p>}
+        {mancano.length === 0 && ric.length > 0 && attese.length === 0 && <p className="msg">Tutte le voci previste sono registrate.</p>}
+        {mancano.map((r) => <div className="ricl" key={r.id}><span><b className="neg">Manca</b> · {r.descrizione}<small>prevista intorno al {r.giorno} del mese</small></span><span>{r.importo ? eur(r.importo) : ''}</span></div>)}
+        {attese.length > 0 && <details><summary className="mut">In arrivo nei prossimi giorni ({attese.length})</summary>
+          {attese.map((r) => <div className="ricl" key={r.id}><span>{r.descrizione}<small>attesa intorno al {r.giorno}</small></span><span>{r.importo ? eur(r.importo) : ''}</span></div>)}</details>}</section>
+      {gestRic && <Ricorrenze lista={rc.d} candidate={nuoveCand} chiudi={() => setGestRic(false)} fatto={() => setNr((x) => x + 1)} />}
     </>
   )
 }
@@ -636,7 +806,7 @@ function leggiTema(): Tema {
   try { return { colore: '#0f766e', modo: 'auto', ...JSON.parse(localStorage.getItem('tema') ?? '{}') } } catch { return { colore: '#0f766e', modo: 'auto' } }
 }
 
-function Menu({ tema, setTema, chiudi, esci, budget }: { tema: Tema; setTema: (t: Tema) => void; chiudi: () => void; esci: () => void; budget: () => void }) {
+function Menu({ tema, setTema, chiudi, esci, budget, categorie, auto, setAuto }: { tema: Tema; setTema: (t: Tema) => void; chiudi: () => void; esci: () => void; budget: () => void; categorie: () => void; auto: boolean; setAuto: (b: boolean) => void }) {
   const [exp, setExp] = useState('')
   return (
     <div className="velo trasp" onClick={chiudi}>
@@ -651,7 +821,9 @@ function Menu({ tema, setTema, chiudi, esci, budget }: { tema: Tema; setTema: (t
           {(['auto', 'chiaro', 'scuro'] as const).map((x) => <button key={x} className={tema.modo === x ? 'on' : ''} onClick={() => setTema({ ...tema, modo: x })}>{x === 'auto' ? 'Automatico' : x === 'chiaro' ? 'Chiaro' : 'Scuro'}</button>)}
         </div>
         <h2>Dati</h2>
-        <button className="sec esci" style={{ marginTop: 0 }} onClick={budget}>Budget mensile…</button>
+        <button className="sec esci" style={{ marginTop: 0 }} onClick={categorie}>Categorie e sottocategorie…</button>
+        <label className="chk" style={{ margin: '12px 0 0' }}><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />Carica i grafici in automatico (su questo dispositivo)</label>
+        <button className="sec esci" onClick={budget}>Budget mensile…</button>
         <button className="sec esci" onClick={async () => { setExp('Preparo il file…'); try { setExp(`Scaricati ${await esportaCsv()} movimenti`) } catch { setExp('Esportazione non riuscita') } }}>Esporta movimenti (CSV)</button>
         {exp && <p className="msg mut">{exp}</p>}
         <button className="sec esci" onClick={esci}>Esci dall'account…</button>
@@ -675,6 +847,9 @@ export default function App() {
   const [menu, setMenu] = useState(false)
   const [conf, setConf] = useState<Conferma | null>(null)
   const [budget, setBudget] = useState(false)
+  const [catAperta, setCatAperta] = useState(false)
+  const [auto, setAutoS] = useState(() => localStorage.getItem('autoCarica') !== 'no')
+  const setAuto = (b: boolean) => { localStorage.setItem('autoCarica', b ? 'si' : 'no'); setAutoS(b) }
   const vai = (t: Tab) => { location.hash = '/' + t }
   const icona = (d: string): ReactNode => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
 
@@ -696,13 +871,13 @@ export default function App() {
 
   useEffect(() => {
     if (!session) return
-    supabase.from('sottocategorie').select('id,nome,ordine,categorie(nome,tipo,ordine)').eq('attiva', true)
+    supabase.from('sottocategorie').select('id,nome,ordine,categorie(nome,tipo,ordine,attiva)').eq('attiva', true)
       .then(({ data }) => {
-        const rows = (data ?? []) as unknown as { id: number; nome: string; ordine: number; categorie: { nome: string; tipo: 'uscita' | 'entrata'; ordine: number } }[]
-        setSubs(rows.map((r) => ({ id: r.id, nome: r.nome, cat: r.categorie.nome, tipo: r.categorie.tipo, ordC: r.categorie.ordine, ordS: r.ordine }))
+        const rows = (data ?? []) as unknown as { id: number; nome: string; ordine: number; categorie: { nome: string; tipo: 'uscita' | 'entrata'; ordine: number; attiva: boolean } }[]
+        setSubs(rows.filter((r) => r.categorie.attiva).map((r) => ({ id: r.id, nome: r.nome, cat: r.categorie.nome, tipo: r.categorie.tipo, ordC: r.categorie.ordine, ordS: r.ordine }))
           .sort((a, b) => a.ordC - b.ordC || a.ordS - b.ordS))
       })
-  }, [session])
+  }, [session, v])
 
   if (session === undefined) return <main />
   if (!session) return <main><Login /></main>
@@ -718,13 +893,14 @@ export default function App() {
         <button className="ico burger" onClick={() => setMenu(true)} aria-label="Apri il menu">{icona('M4 6h16M4 12h16M4 18h16')}</button>
       </header>
       <main>
-        {tab === 'home' && <Home versione={v} />}
+        {tab === 'home' && <Home versione={v} auto={auto} />}
         {tab === 'nuovo' && <Aggiungi subs={subs} onSaved={agg} />}
         {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} />}
-        {tab === 'analisi' && <Analisi versione={v} />}
+        {tab === 'analisi' && <Analisi versione={v} auto={auto} />}
         {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
-      {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} />}
+      {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} categorie={() => { setMenu(false); setCatAperta(true) }} auto={auto} setAuto={setAuto} />}
+      {catAperta && <Categorie chiudi={() => setCatAperta(false)} fatto={agg} />}
       {budget && <Budget subs={subs} chiudi={() => setBudget(false)} fatto={() => { setBudget(false); agg() }} />}
       <Dialogo c={conf} chiudi={() => setConf(null)} />
     </div>
