@@ -10,7 +10,7 @@ const supabase = createClient(
 
 type Tipo = 'uscita' | 'entrata' | 'rimborso'
 type Sub = { id: number; nome: string; cat: string; tipo: 'uscita' | 'entrata'; ordC: number; ordS: number }
-type Riga = { data: string; descrizione: string; categoria: string; sottocategoria: string; importo: number; tipo: Tipo; straordinaria: boolean }
+type Riga = { id: number; data: string; descrizione: string; categoria: string; sottocategoria: string; importo: number; tipo: Tipo; straordinaria: boolean }
 
 const eur = (n: number) => new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' }).format(n)
 const oggi = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
@@ -202,13 +202,13 @@ function useBudget(v: number) {
   }, new Map<string, number>(), [v])
 }
 
-function Mese({ versione, onBudget, mese, setMese }: { versione: number; onBudget: () => void; mese: string; setMese: (m: string) => void }) {
+function Mese({ versione, onBudget, mese, setMese, apri }: { versione: number; onBudget: () => void; mese: string; setMese: (m: string) => void; apri: (id: number) => void }) {
   const [righe, setRighe] = useState<Riga[]>([])
   const [prec, setPrec] = useState<Riga[]>([])
   const [straord, setStraord] = useState(false)
   const carica = async (m: string) => {
     const { data, error } = await supabase.from('v_movimenti')
-      .select('data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria')
+      .select('id,data,descrizione,categoria,sottocategoria,importo,tipo,straordinaria')
       .gte('data', `${m}-01`).lt('data', `${sposta(m, 1)}-01`).limit(2000)
     if (error) throw error
     return (data ?? []) as Riga[]
@@ -252,7 +252,7 @@ function Mese({ versione, onBudget, mese, setMese }: { versione: number; onBudge
                 <summary><div className="sub"><span>{sn}</span><span>{eur(x.tot)}{(conBudget ? bud.d.get(`${nome}|${sn}`) : undefined) ? ` / ${eur((conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)!)}` : ''}</span></div>
                   {(conBudget ? bud.d.get(`${nome}|${sn}`) : undefined) && <div className="pb"><i style={{ width: `${Math.min(100, (x.tot / (conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)!) * 100)}%`, background: x.tot > (conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)! ? 'var(--neg)' : x.tot > 0.9 * (conBudget ? bud.d.get(`${nome}|${sn}`) : undefined)! ? '#ca8a04' : 'var(--pos)' }} /></div>}</summary>
                 {[...x.items].sort((a, b) => b.data.localeCompare(a.data)).map((r, i) => (
-                  <div className="it" key={i}><span>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')}</small></span>
+                  <div className="it tap" key={i} onClick={() => apri(r.id)}><span>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')}</small></span>
                     <span className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</span></div>
                 ))}
               </details>
@@ -335,7 +335,7 @@ function Modifica({ m, subs, chiudi, fatto }: { m: Mov; subs: Sub[]; chiudi: () 
   return (
     <div className="velo" onClick={chiudi}>
       <div className="dialogo foglio" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
-        <h2>Modifica movimento</h2>
+        <div className="line"><h2>Modifica movimento</h2><button className="ico" onClick={chiudi} aria-label="Chiudi">✕</button></div>
         <label>Descrizione</label><input value={d} onChange={(e) => setD(e.target.value)} />
         <div className="row"><div><label>Importo (€)</label><input value={imp} inputMode="decimal" onChange={(e) => setImp(e.target.value)} /></div>
           <div><label>Data</label><input type="date" value={data} onChange={(e) => setData(e.target.value)} /></div></div>
@@ -402,6 +402,16 @@ function Ultimi({ versione, onChange, subs }: { versione: number; onChange: () =
       {mod && <Modifica m={mod} subs={subs} chiudi={() => setMod(null)} fatto={() => { setMod(null); onChange() }} />}
     </section>
   )
+}
+
+function ModificaId({ id, subs, chiudi, fatto }: { id: number; subs: Sub[]; chiudi: () => void; fatto: () => void }) {
+  const { d, st, riprova } = useCarica<Mov | null>(async () => {
+    const { data, error } = await supabase.from('movimenti').select('id,data,descrizione,importo,tipo,straordinaria,sottocategoria_id,sottocategorie(nome,categorie(nome))').eq('id', id).single()
+    if (error) throw error
+    return data as unknown as Mov
+  }, null, [id])
+  if (d) return <Modifica m={d} subs={subs} chiudi={chiudi} fatto={fatto} />
+  return <div className="velo" onClick={chiudi}><div className="dialogo" onClick={(e) => e.stopPropagation()}><Stato st={st} riprova={riprova} /></div></div>
 }
 
 function Budget({ subs, chiudi, fatto }: { subs: Sub[]; chiudi: () => void; fatto: () => void }) {
@@ -553,7 +563,7 @@ function Foglio({ titolo, righe, chiudi }: { titolo: string; righe: R[]; chiudi:
   )
 }
 
-function Home({ versione, auto, m, setM, vai }: { versione: number; auto: boolean; m: string; setM: (m: string) => void; vai: (t: Tab) => void }) {
+function Home({ versione, auto, m, setM, vai, apri }: { versione: number; auto: boolean; m: string; setM: (m: string) => void; vai: (t: Tab) => void; apri: (id: number) => void }) {
   const [via, setVia] = useState(false)
   const on = auto || via
   const [giorno, setGiorno] = useState(oggi())
@@ -635,7 +645,7 @@ function Home({ versione, auto, m, setM, vai }: { versione: number; auto: boolea
           <h2>{giornoLungo(giorno)}</h2>
           {mr.filter((r) => r.data === giorno).length === 0 && <p className="msg">Nessun movimento.</p>}
           {mr.filter((r) => r.data === giorno).map((r) => (
-            <div className="mov" key={r.id}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
+            <div className="mov tap" key={r.id} onClick={() => apri(r.id)}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
               <b className={r.tipo === 'uscita' ? 'neg' : 'pos'}>{r.tipo === 'uscita' ? '−' : '+'}{eur(r.importo)}</b></div>
           ))}
         </section>
@@ -655,7 +665,7 @@ function Home({ versione, auto, m, setM, vai }: { versione: number; auto: boolea
               <div className="dett">
                 <div className="line"><h2>{catSel} · {eur(cats.find((c) => c.nome === catSel)?.v ?? 0)}</h2><button className="ico" onClick={() => setCatSel(null)} aria-label="Chiudi dettaglio">✕</button></div>
                 {okm.filter((r) => r.categoria === catSel && r.tipo !== 'entrata').sort((p, q) => q.data.localeCompare(p.data) || q.id - p.id).map((r) => (
-                  <div className="mov" key={r.id}><div>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')} · {r.sottocategoria}</small></div>
+                  <div className="mov tap" key={r.id} onClick={() => apri(r.id)}><div>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')} · {r.sottocategoria}</small></div>
                     <b className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</b></div>
                 ))}
               </div>
@@ -677,7 +687,7 @@ function Home({ versione, auto, m, setM, vai }: { versione: number; auto: boolea
                 <div className="line"><h2>{giornoLungo(foglio)} · {eur(somma(mr.filter((r) => r.data === foglio && !r.straordinaria)))}</h2><button className="ico" onClick={() => setFoglio(null)} aria-label="Chiudi dettaglio">✕</button></div>
                 {mr.filter((r) => r.data === foglio).length === 0 && <p className="msg">Nessun movimento.</p>}
                 {mr.filter((r) => r.data === foglio).map((r) => (
-                  <div className="mov" key={r.id}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
+                  <div className="mov tap" key={r.id} onClick={() => apri(r.id)}><div>{r.descrizione}<small>{r.categoria} › {r.sottocategoria}</small></div>
                     <b className={r.tipo === 'uscita' ? 'neg' : 'pos'}>{r.tipo === 'uscita' ? '−' : '+'}{eur(r.importo)}</b></div>
                 ))}
               </div>
@@ -896,6 +906,7 @@ export default function App() {
   const [conf, setConf] = useState<Conferma | null>(null)
   const [budget, setBudget] = useState(false)
   const [catAperta, setCatAperta] = useState(false)
+  const [modId, setModId] = useState<number | null>(null)
   const [auto, setAutoS] = useState(() => localStorage.getItem('autoCarica') !== 'no')
   const setAuto = (b: boolean) => { localStorage.setItem('autoCarica', b ? 'si' : 'no'); setAutoS(b) }
   const vai = (t: Tab) => { location.hash = '/' + t }
@@ -906,6 +917,7 @@ export default function App() {
     r.style.setProperty('--pri', tema.colore)
     r.style.setProperty('--on', luce(tema.colore) > 0.35 ? '#10201d' : '#ffffff')
     if (tema.modo === 'auto') r.removeAttribute('data-tema'); else r.setAttribute('data-tema', tema.modo)
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', tema.colore)
     localStorage.setItem('tema', JSON.stringify(tema))
   }, [tema])
 
@@ -963,13 +975,14 @@ export default function App() {
         </div>
       )}
       <main>
-        {tab === 'home' && <Home versione={v} auto={auto} m={mese} setM={setMese} vai={vai} />}
+        {tab === 'home' && <Home versione={v} auto={auto} m={mese} setM={setMese} vai={vai} apri={setModId} />}
         {tab === 'nuovo' && <Aggiungi subs={subs} onSaved={agg} />}
-        {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} mese={mese} setMese={setMese} />}
+        {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} mese={mese} setMese={setMese} apri={setModId} />}
         {tab === 'analisi' && <Analisi versione={v} auto={auto} />}
         {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
       {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} categorie={() => { setMenu(false); setCatAperta(true) }} auto={auto} setAuto={setAuto} />}
+      {modId !== null && <ModificaId id={modId} subs={subs} chiudi={() => setModId(null)} fatto={() => { setModId(null); agg() }} />}
       {catAperta && <Categorie chiudi={() => setCatAperta(false)} fatto={agg} />}
       {budget && <Budget subs={subs} chiudi={() => setBudget(false)} fatto={() => { setBudget(false); agg() }} />}
       <Dialogo c={conf} chiudi={() => setConf(null)} />
