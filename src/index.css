@@ -58,3 +58,5 @@ details>summary{padding:12px 2px}details>summary .line b{font-size:1.05rem}detai
 @media(min-width:820px){.top .nav button{color:var(--on);opacity:.9}.top .nav button.on{background:color-mix(in srgb,var(--on) 20%,transparent);opacity:1}.nav button.cta svg{background:var(--on);color:var(--pri)}}
 
 .top .burger,.top button.ico.burger{color:var(--on)}.it.tap{cursor:pointer}.it.tap:active{background:var(--bg)}
+
+.totgiorno{margin:.6rem 0 0;padding-top:.5rem;border-top:1px solid var(--br);font-size:.92rem}.chips{margin:14px 0 0}

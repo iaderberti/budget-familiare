@@ -13,3 +13,6 @@ App web installabile "Budget familiare" per due utenti (famiglia). React + TypeS
 - Nell'app solo URL e chiave "publishable" di Supabase, da variabili d'ambiente VITE_*.
 - Interfaccia pensata prima per smartphone, poi adattata a PC. Niente finestre del browser (confirm/alert): usare finestre di dialogo proprie.
 - Modifiche piccole e mirate; non cambiare la struttura del database senza chiedere.
+
+## Struttura
+`src/pagine` (una schermata per file), `src/componenti` (finestre e parti riutilizzabili), `src/lib` (Supabase, caricamento dati, formati, tipi, tema), `src/coda.ts` (inserimenti senza rete). Una nuova schermata va in un nuovo file in `pagine/`, senza allungare `App.tsx`.
