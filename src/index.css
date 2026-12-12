@@ -60,3 +60,8 @@ details>summary{padding:12px 2px}details>summary .line b{font-size:1.05rem}detai
 .top .burger,.top button.ico.burger{color:var(--on)}.it.tap{cursor:pointer}.it.tap:active{background:var(--bg)}
 
 .totgiorno{margin:.6rem 0 0;padding-top:.5rem;border-top:1px solid var(--br);font-size:.92rem}.chips{margin:14px 0 0}
+
+.combo{position:relative}.combo input{padding-right:46px}.combo-freccia{position:absolute;right:2px;top:2px;width:42px;min-height:42px;margin:0;padding:0;background:none;color:var(--mut);font-size:1.1rem}
+.combo-lista{position:absolute;z-index:25;left:0;right:0;top:calc(100% + 4px);max-height:min(320px,48vh);overflow:auto;margin:0;padding:6px;list-style:none;background:var(--card);border:1px solid var(--br);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.2)}
+.combo-gruppo{display:block;padding:8px 8px 2px;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.combo-lista button{display:block;width:100%;text-align:left;margin:0;min-height:44px;padding:8px 12px;background:none;color:var(--tx);font-weight:400;border-radius:8px}.combo-lista button.on{background:color-mix(in srgb,var(--pri) 14%,transparent);font-weight:600}.combo-vuoto{padding:10px;color:var(--mut)}
