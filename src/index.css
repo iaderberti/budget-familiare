@@ -65,3 +65,5 @@ details>summary{padding:12px 2px}details>summary .line b{font-size:1.05rem}detai
 .combo-lista{position:absolute;z-index:25;left:0;right:0;top:calc(100% + 4px);max-height:min(320px,48vh);overflow:auto;margin:0;padding:6px;list-style:none;background:var(--card);border:1px solid var(--br);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.2)}
 .combo-gruppo{display:block;padding:8px 8px 2px;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
 .combo-lista button{display:block;width:100%;text-align:left;margin:0;min-height:44px;padding:8px 12px;background:none;color:var(--tx);font-weight:400;border-radius:8px}.combo-lista button.on{background:color-mix(in srgb,var(--pri) 14%,transparent);font-weight:600}.combo-vuoto{padding:10px;color:var(--mut)}
+
+.ricl.tap{cursor:pointer}.ricl.tap:active{background:var(--bg)}

@@ -9,7 +9,8 @@ import { assi } from '../lib/grafici'
 import { supabase } from '../lib/supabase'
 import type { R } from '../lib/tipi'
 
-export function Analisi({ versione, auto }: { versione: number; auto: boolean }) {
+export function Analisi({ versione, auto, apri }: { versione: number; auto: boolean; apri: (id: number) => void }) {
+  const [aperta, setAperta] = useState<string | null>(null)
   const [via, setVia] = useState(false)
   const on = auto || via
   const [gestRic, setGestRic] = useState(false)
@@ -86,9 +87,21 @@ export function Analisi({ versione, auto }: { versione: number; auto: boolean })
         <p className="msg">Tasso di risparmio sui 12 mesi: <b>{e12 > 0 ? `${Math.round(((e12 - u12) / e12) * 100)}%` : '—'}</b> <span className="mut">({eur(e12 - u12)} messi da parte). Escluse le operazioni straordinarie.</span></p></section>
       <Cumulata cur={cur} prev={prev} m={m} />
       <section className="card"><h2>Categorie rispetto al mese scorso</h2>
-        {conf.map((c) => { const d = c.a - c.b; return (
-          <div className="ricl" key={c.n}><span>{c.n}<small>{eur(c.a)} contro {eur(c.b)}</small></span>
-            <b className={d > 0 ? 'neg' : 'pos'}>{d > 0 ? '+' : '−'}{eur(Math.abs(d))}</b></div>) })}</section>
+        {conf.map((c) => {
+          const d = c.a - c.b, ap = aperta === c.n
+          const elenco = (x: R[], titolo: string, tot: number) => (
+            <div key={titolo}><div className="line"><h2>{titolo}</h2><b>{eur(tot)}</b></div>
+              {x.filter((r) => r.categoria === c.n && r.tipo !== 'entrata').length === 0 && <p className="msg mut">Nessuna spesa.</p>}
+              {x.filter((r) => r.categoria === c.n && r.tipo !== 'entrata').sort((p, q) => q.data.localeCompare(p.data) || q.id - p.id).map((r) => (
+                <div className="mov tap" key={r.id} onClick={() => apri(r.id)}><div>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')} · {r.sottocategoria}</small></div>
+                  <b className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</b></div>))}
+            </div>)
+          return (
+            <div key={c.n}>
+              <div className="ricl tap" onClick={() => setAperta(ap ? null : c.n)}><span>{ap ? '▾' : '▸'} {c.n}<small>{eur(c.a)} contro {eur(c.b)}</small></span>
+                <b className={d > 0 ? 'neg' : 'pos'}>{d > 0 ? '+' : '−'}{eur(Math.abs(d))}</b></div>
+              {ap && <div className="dett">{elenco(cur, nomeMese(m), c.a)}{elenco(prev, nomeMese(sposta(m, -1)), c.b)}</div>}
+            </div>) })}</section>
       <section className="card"><div className="line"><h2>Spese ricorrenti · {ric.length - mancano.length - attese.length} su {ric.length} registrate</h2><button className="sec" onClick={() => setGestRic(true)}>Gestisci</button></div>
         <Stato st={rc.st} riprova={rc.riprova} />
         {rc.st === 'ok' && ric.length === 0 && <p className="msg">Nessuna ricorrenza impostata: tocca Gestisci per sceglierle.</p>}

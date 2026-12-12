@@ -109,7 +109,7 @@ export default function App() {
         {tab === 'home' && <Home versione={v} auto={auto} m={mese} setM={setMese} vai={vai} apri={setModId} />}
         {tab === 'nuovo' && <Aggiungi subs={subs} onSaved={agg} />}
         {tab === 'mese' && <Mese versione={v} onBudget={() => setBudget(true)} mese={mese} setMese={setMese} apri={setModId} />}
-        {tab === 'analisi' && <Analisi versione={v} auto={auto} />}
+        {tab === 'analisi' && <Analisi versione={v} auto={auto} apri={setModId} />}
         {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
       {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} categorie={() => { setMenu(false); setCatAperta(true) }} auto={auto} setAuto={setAuto} />}

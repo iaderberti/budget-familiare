@@ -25,6 +25,8 @@ export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }
   const manuale = useRef(false)
   type Nota = { descrizione: string; entrata: boolean; n: number; sottocategoria_id: number; categoria: string; sottocategoria: string; importo?: number }
   const norm = (t: string) => t.trim().toLowerCase()
+  const [ricorr, setRicorr] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('ricorrCache') ?? '[]') } catch { return [] } })
+  useEffect(() => { supabase.from('ricorrenze').select('descrizione').eq('attiva', true).then(({ data }) => { if (data) { const l = data.map((r: { descrizione: string }) => r.descrizione); setRicorr(l); localStorage.setItem('ricorrCache', JSON.stringify(l)) } }) }, [])
   const [note, setNote] = useState<Nota[]>(() => { try { return JSON.parse(localStorage.getItem('noteCache') ?? '[]') } catch { return [] } })
   const [pref, setPref] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('preferite') ?? '[]') } catch { return [] } })
   const [gestPref, setGestPref] = useState(false)
@@ -48,8 +50,9 @@ export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }
     const x = cand.find((n) => n.entrata === (classe === 'entrata')) ?? (tipoManuale.current ? undefined : cand[0])
     if (x) {
       if (x.entrata !== (classe === 'entrata')) { setTipo(x.entrata ? 'entrata' : 'uscita'); return }
-      const ult = x.importo ? Number(x.importo).toFixed(2).replace('.', ',') : ''
-      setSug(x.sottocategoria_id); setHint(`Di solito: ${x.categoria} › ${x.sottocategoria}${ult ? ` · ultimo importo ${ult} €` : ''}`)
+      const ricorrente = ricorr.some((r) => norm(r) === norm(desc))
+      const ult = ricorrente && x.importo ? Number(x.importo).toFixed(2).replace('.', ',') : ''
+      setSug(x.sottocategoria_id); setHint(`Di solito: ${x.categoria} › ${x.sottocategoria}${ult ? ` · spesa ricorrente: ultimo importo ${ult} €` : ''}`)
       if (!manuale.current) setSub(String(x.sottocategoria_id))
       if (ult && (imp === '' || impAuto.current)) { setImp(ult); impAuto.current = true }
     } else {
@@ -57,7 +60,7 @@ export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }
       if (!manuale.current) setSub('')
       if (impAuto.current) { setImp(''); impAuto.current = false }
     }
-  }, [desc, classe, note])
+  }, [desc, classe, note, ricorr])
   const proposte = desc.trim() ? note.filter((n) => norm(n.descrizione).includes(norm(desc)) && norm(n.descrizione) !== norm(desc))
     .sort((p, q) => Number(norm(q.descrizione).startsWith(norm(desc))) - Number(norm(p.descrizione).startsWith(norm(desc))) || q.n - p.n).slice(0, 6) : []
   const chips = [...pref, ...note.filter((n) => !n.entrata && !pref.some((p) => norm(p) === norm(n.descrizione))).sort((p, q) => q.n - p.n).map((n) => n.descrizione)].slice(0, Math.max(8, pref.length))
