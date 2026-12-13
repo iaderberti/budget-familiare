@@ -5,6 +5,7 @@ import { Preferite } from '../componenti/Preferite'
 import { eur, oggi } from '../lib/formato'
 import { supabase } from '../lib/supabase'
 import type { Sub, Tipo } from '../lib/tipi'
+import { useTastiera } from '../lib/tastiera'
 
 export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }) {
   const [desc, setDesc] = useState('')
@@ -41,6 +42,8 @@ export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }
   }, [subs, classe])
 
   // Suggerisce tipo e sottocategoria dall'ultimo movimento con la stessa descrizione (ricerca locale: funziona anche senza rete)
+  const kb = useTastiera()
+  const impRef = useRef<HTMLInputElement>(null)
   const tipoManuale = useRef(false)
   const impAuto = useRef(false)
   useEffect(() => { if (!desc.trim()) tipoManuale.current = false }, [desc])
@@ -99,15 +102,15 @@ export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }
   }
 
   return (
-    <form className="card" onSubmit={salva}>
+    <form className="card form-nuovo" onSubmit={salva}>
       <h1>Nuovo movimento</h1>
       <label>Descrizione</label>
-      <input value={desc} onChange={(e) => { setDesc(e.target.value); manuale.current = false }} placeholder="Es. Conad" autoCapitalize="sentences" />
-      {proposte.length > 0 && <ul className="auto">{proposte.map((n) => <li key={n.descrizione + n.entrata}><button type="button" onClick={() => { setDesc(n.descrizione); manuale.current = false }}><b>{n.descrizione}</b><small>{n.entrata ? 'Entrata · ' : ''}{n.categoria} › {n.sottocategoria}</small></button></li>)}</ul>}
+      <input value={desc} onChange={(e) => { setDesc(e.target.value); manuale.current = false }} placeholder="Es. Conad" autoCapitalize="sentences" enterKeyHint="next" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); impRef.current?.focus() } }} />
+      {proposte.length > 0 && <ul className="auto auto-desk">{proposte.map((n) => <li key={n.descrizione + n.entrata}><button type="button" onClick={() => { setDesc(n.descrizione); manuale.current = false }}><b>{n.descrizione}</b><small>{n.entrata ? 'Entrata · ' : ''}{n.categoria} › {n.sottocategoria}</small></button></li>)}</ul>}
       {gestPref && <Preferite pref={pref} setPref={setPref} note={note} chiudi={() => setGestPref(false)} />}
       {hint && <div className="hint">{hint}</div>}
       <div className="row">
-        <div><label>Importo (€)</label><input value={imp} onChange={(e) => { setImp(e.target.value); impAuto.current = false }} onFocus={(e) => e.currentTarget.select()} inputMode="decimal" placeholder="0,00" /></div>
+        <div><label>Importo (€)</label><input ref={impRef} enterKeyHint="done" value={imp} onChange={(e) => { setImp(e.target.value); impAuto.current = false }} onFocus={(e) => e.currentTarget.select()} inputMode="decimal" placeholder="0,00" /></div>
         <div><label>Data</label><input type="date" value={data} onChange={(e) => setData(e.target.value)} /></div>
       </div>
       <label>Tipo</label>
@@ -117,8 +120,14 @@ export function Aggiungi({ subs, onSaved }: { subs: Sub[]; onSaved: () => void }
       <label>Categoria › sottocategoria</label>
       <Combo opzioni={subs.filter((x) => x.tipo === classe)} valore={sub} onScegli={(id) => { setSub(id); manuale.current = true }} />
       <label className="chk"><input type="checkbox" checked={straord} onChange={(e) => setStraord(e.target.checked)} />Straordinaria (esclusa da grafici e medie)</label>
-      {!desc && <div className="chips">{chips.map((f) => <button type="button" className="chip" key={f} onClick={() => { setDesc(f); manuale.current = false }}>{pref.some((p) => norm(p) === norm(f)) ? '★ ' : ''}{f}</button>)}<button type="button" className="chip piu" onClick={() => setGestPref(true)}>★ Scegli</button></div>}
-      <button disabled={busy}>{busy ? 'Salvo…' : 'Salva'}</button>
+      <div className="barra-rapida" style={{ ['--bar-bottom' as string]: kb > 0 ? `${kb}px` : 'calc(58px + env(safe-area-inset-bottom))' } as React.CSSProperties}>
+        <div className="chips-riga">
+          {desc.trim()
+            ? proposte.map((n) => <button type="button" className="chip" key={n.descrizione + n.entrata} onClick={() => { setDesc(n.descrizione); manuale.current = false }}>{n.descrizione}</button>)
+            : <>{chips.map((f) => <button type="button" className="chip" key={f} onClick={() => { setDesc(f); manuale.current = false }}>{pref.some((p) => norm(p) === norm(f)) ? '★ ' : ''}{f}</button>)}<button type="button" className="chip piu" onClick={() => setGestPref(true)}>★ Scegli</button></>}
+        </div>
+        <button disabled={busy}>{busy ? 'Salvo…' : 'Salva'}</button>
+      </div>
       {msg && <p className={'msg' + (/^(Errore|Compila|Attenzione)/.test(msg) ? ' err' : '')}>{msg}{ultimo && <button type="button" className="sec" style={{ marginLeft: 10 }} onClick={annulla}>Annulla</button>}</p>}
     </form>
   )
