@@ -11,6 +11,7 @@ import type { R } from '../lib/tipi'
 
 export function Analisi({ versione, auto, apri }: { versione: number; auto: boolean; apri: (id: number) => void }) {
   const [aperta, setAperta] = useState<string | null>(null)
+  const [apertaSub, setApertaSub] = useState<string | null>(null)
   const [via, setVia] = useState(false)
   const on = auto || via
   const [gestRic, setGestRic] = useState(false)
@@ -89,18 +90,40 @@ export function Analisi({ versione, auto, apri }: { versione: number; auto: bool
       <section className="card"><h2>Categorie rispetto al mese scorso</h2>
         {conf.map((c) => {
           const d = c.a - c.b, ap = aperta === c.n
-          const elenco = (x: R[], titolo: string, tot: number) => (
-            <div key={titolo}><div className="line"><h2>{titolo}</h2><b>{eur(tot)}</b></div>
-              {x.filter((r) => r.categoria === c.n && r.tipo !== 'entrata').length === 0 && <p className="msg mut">Nessuna spesa.</p>}
-              {x.filter((r) => r.categoria === c.n && r.tipo !== 'entrata').sort((p, q) => q.data.localeCompare(p.data) || q.id - p.id).map((r) => (
-                <div className="mov tap" key={r.id} onClick={() => apri(r.id)}><div>{r.descrizione}<small>{new Date(r.data).toLocaleDateString('it-IT')} · {r.sottocategoria}</small></div>
-                  <b className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</b></div>))}
+          const perSub = (x: R[]) => { const mp = new Map<string, { tot: number; items: R[] }>(); x.filter((r) => r.categoria === c.n && r.tipo !== 'entrata').forEach((r) => { const e = mp.get(r.sottocategoria) ?? { tot: 0, items: [] }; e.tot += netto(r); e.items.push(r); mp.set(r.sottocategoria, e) }); return mp }
+          const A = perSub(cur), B = perSub(prev)
+          const nomiSub = [...new Set([...A.keys(), ...B.keys()])].sort((p, q) => ((B.get(q)?.tot ?? 0) + (A.get(q)?.tot ?? 0)) - ((B.get(p)?.tot ?? 0) + (A.get(p)?.tot ?? 0)))
+          const colonna = (items: R[] | undefined) => (
+            <div className="colm">
+              {(!items || items.length === 0) && <p className="msg mut">Nessuna spesa.</p>}
+              {(items ?? []).slice().sort((p, q) => q.data.localeCompare(p.data) || q.id - p.id).map((r) => (
+                <div className="rg tap" key={r.id} onClick={() => apri(r.id)}>
+                  <div className="rg-d"><span>{r.descrizione}</span><small>{new Date(r.data).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</small></div>
+                  <span className={r.tipo === 'rimborso' ? 'pos' : ''}>{r.tipo === 'rimborso' ? '+' : ''}{eur(r.importo)}</span>
+                </div>))}
             </div>)
           return (
             <div key={c.n}>
-              <div className="ricl tap" onClick={() => setAperta(ap ? null : c.n)}><span>{ap ? '▾' : '▸'} {c.n}<small>{eur(c.a)} contro {eur(c.b)}</small></span>
+              <div className="ricl lv1 tap" onClick={() => { setAperta(ap ? null : c.n); setApertaSub(null) }}><span>{ap ? '▾' : '▸'} {c.n}<small>{eur(c.a)} contro {eur(c.b)}</small></span>
                 <b className={d > 0 ? 'neg' : 'pos'}>{d > 0 ? '+' : '−'}{eur(Math.abs(d))}</b></div>
-              {ap && <div className="dett">{elenco(cur, nomeMese(m), c.a)}{elenco(prev, nomeMese(sposta(m, -1)), c.b)}</div>}
+              {ap && (
+                <div className="dett">
+                  <div className="due-col">
+                    <div className="colm-t"><span>{nomeMese(m)}</span><b>{eur(c.a)}</b></div>
+                    <div className="colm-t"><span>{nomeMese(sposta(m, -1))}</span><b>{eur(c.b)}</b></div>
+                  </div>
+                  {nomiSub.map((n) => {
+                    const k = `${c.n}|${n}`, aS = apertaSub === k
+                    return (
+                      <div className="sub2" key={n}>
+                        <div className="tap" onClick={() => setApertaSub(aS ? null : k)}>
+                          <div className="sub2-h">{aS ? '▾' : '▸'} {n}</div>
+                          <div className="due-col sub2-t"><b>{eur(A.get(n)?.tot ?? 0)}</b><b>{eur(B.get(n)?.tot ?? 0)}</b></div>
+                        </div>
+                        {aS && <div className="due-col sub2-m">{colonna(A.get(n)?.items)}{colonna(B.get(n)?.items)}</div>}
+                      </div>)
+                  })}
+                </div>)}
             </div>) })}</section>
       <section className="card"><div className="line"><h2>Spese ricorrenti · {ric.length - mancano.length - attese.length} su {ric.length} registrate</h2><button className="sec" onClick={() => setGestRic(true)}>Gestisci</button></div>
         <Stato st={rc.st} riprova={rc.riprova} />
