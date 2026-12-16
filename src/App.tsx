@@ -5,6 +5,7 @@ import { Budget } from './componenti/Budget'
 import { Categorie } from './componenti/Categorie'
 import { Dialogo } from './componenti/Comuni'
 import { Menu } from './componenti/Menu'
+import { Report } from './componenti/Report'
 import { ModificaId } from './componenti/Modifica'
 import { oggi } from './lib/formato'
 import { supabase } from './lib/supabase'
@@ -37,6 +38,7 @@ export default function App() {
   const [conf, setConf] = useState<Conferma | null>(null)
   const [budget, setBudget] = useState(false)
   const [catAperta, setCatAperta] = useState(false)
+  const [reportAperto, setReportAperto] = useState(false)
   const [modId, setModId] = useState<number | null>(null)
   const [auto, setAutoS] = useState(() => localStorage.getItem('autoCarica') !== 'no')
   const setAuto = (b: boolean) => { localStorage.setItem('autoCarica', b ? 'si' : 'no'); setAutoS(b) }
@@ -112,8 +114,9 @@ export default function App() {
         {tab === 'analisi' && <Analisi versione={v} auto={auto} apri={setModId} />}
         {tab === 'movimenti' && <Ultimi versione={v} onChange={agg} subs={subs} />}
       </main>
-      {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} categorie={() => { setMenu(false); setCatAperta(true) }} auto={auto} setAuto={setAuto} />}
+      {menu && <Menu tema={tema} setTema={setTema} chiudi={() => setMenu(false)} esci={chiediEsci} budget={() => { setMenu(false); setBudget(true) }} categorie={() => { setMenu(false); setCatAperta(true) }} report={() => { setMenu(false); setReportAperto(true) }} auto={auto} setAuto={setAuto} />}
       {modId !== null && <ModificaId id={modId} subs={subs} chiudi={() => setModId(null)} fatto={() => { setModId(null); agg() }} />}
+      {reportAperto && <Report chiudi={() => setReportAperto(false)} />}
       {catAperta && <Categorie chiudi={() => setCatAperta(false)} fatto={agg} />}
       {budget && <Budget subs={subs} chiudi={() => setBudget(false)} fatto={() => { setBudget(false); agg() }} />}
       <Dialogo c={conf} chiudi={() => setConf(null)} />

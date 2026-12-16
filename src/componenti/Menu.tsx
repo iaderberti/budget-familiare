@@ -3,7 +3,7 @@ import { esportaCsv } from '../lib/dati'
 import { COLORI } from '../lib/tema'
 import type { Tema } from '../lib/tipi'
 
-export function Menu({ tema, setTema, chiudi, esci, budget, categorie, auto, setAuto }: { tema: Tema; setTema: (t: Tema) => void; chiudi: () => void; esci: () => void; budget: () => void; categorie: () => void; auto: boolean; setAuto: (b: boolean) => void }) {
+export function Menu({ tema, setTema, chiudi, esci, budget, categorie, report, auto, setAuto }: { tema: Tema; setTema: (t: Tema) => void; chiudi: () => void; esci: () => void; budget: () => void; categorie: () => void; report: () => void; auto: boolean; setAuto: (b: boolean) => void }) {
   const [exp, setExp] = useState('')
   return (
     <div className="velo trasp" onClick={chiudi}>
@@ -21,6 +21,7 @@ export function Menu({ tema, setTema, chiudi, esci, budget, categorie, auto, set
         <button className="sec esci" style={{ marginTop: 0 }} onClick={categorie}>Categorie e sottocategorie…</button>
         <label className="chk" style={{ margin: '12px 0 0' }}><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />Carica i grafici in automatico (su questo dispositivo)</label>
         <button className="sec esci" onClick={budget}>Budget mensile…</button>
+        <button className="sec esci" onClick={report}>Report via email…</button>
         <button className="sec esci" onClick={async () => { setExp('Preparo il file…'); try { setExp(`Scaricati ${await esportaCsv()} movimenti`) } catch { setExp('Esportazione non riuscita') } }}>Esporta movimenti (CSV)</button>
         {exp && <p className="msg mut">{exp}</p>}
         <button className="sec esci" onClick={esci}>Esci dall'account…</button>
